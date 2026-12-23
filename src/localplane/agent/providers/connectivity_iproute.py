@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import threading
 import time
@@ -19,12 +20,23 @@ COMMANDS = {
     "rules6": ("ip", "-j", "-6", "rule", "show"),
 }
 ADDRESS_COMMAND = ("ip", "-j", "address", "show")
+NEIGHBOURS = ("ip", "-j", "-s", "neigh", "show", "dev")
+SELECTED_LINK = ("ip", "-j", "-d", "link", "show", "dev")
+
+
+def device_command(prefix: tuple[str, ...], name: str) -> tuple[str, ...]:
+    if prefix not in (NEIGHBOURS, SELECTED_LINK):
+        raise ValueError("not a device read")
+    if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}", name) or name in ("all", "default", "help"):
+        raise ValueError("unsupported device name")
+    return (*prefix, name)
 
 
 def _collect(argv: tuple[str, ...], *, deadline: float | None = None) -> bytes:
     """One fixed command, with bounded output and child cleanup."""
     if argv not in (*COMMANDS.values(), ADDRESS_COMMAND):
-        raise ValueError("not a fixed inventory command")
+        if not argv or argv != device_command(argv[:-1], argv[-1]):
+            raise ValueError("not a fixed inventory command")
     if deadline is not None and deadline <= time.monotonic():
         raise TimeoutError("iproute deadline elapsed")
     if not _COMMAND_SLOT.acquire(blocking=False):

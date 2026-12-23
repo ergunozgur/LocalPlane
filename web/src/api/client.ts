@@ -156,6 +156,10 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
     });
   }
 
+  // The status is authoritative even if the body stalls or is lost. Session
+  // checks, sign-in and logout handle their own refusals at the boundary.
+  if (response.status === 401 && path !== '/session') authenticationFailureHandler?.();
+
   let text: string;
   try { text = await response.text(); }
   catch {
@@ -171,7 +175,6 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
   }
 
   if (!response.ok) {
-    if (response.status === 401 && path !== '/session') authenticationFailureHandler?.();
     if (isErrorEnvelope(parsed)) {
       throw new ApiError({
         kind: 'backend',

@@ -2,6 +2,8 @@
 .comparison, .inventory, .actions { display: grid; gap: 14px; align-items: start; min-width: 0; }
 .comparison { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .inventory { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.profile { margin: 0; padding: 0; border: 0; min-width: 0; }
+.route { display: grid; gap: 8px; align-items: end; grid-template-columns: repeat(3, minmax(0, 1fr)) auto; }
 .actions { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .stack section, .actions > div, .actions form { min-width: 0; overflow-wrap: anywhere; }
 .note { margin: 0 0 8px; font-size: 11.5px; line-height: 1.55; color: var(--dim); }
@@ -33,6 +35,6 @@
   .comparison, .actions { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 760px) {
-  .inventory { grid-template-columns: minmax(0, 1fr); }
+  .inventory, .route { grid-template-columns: minmax(0, 1fr); }
   .facts > dl > div { grid-template-columns: minmax(0, 40%) minmax(0, 1fr); }
 }

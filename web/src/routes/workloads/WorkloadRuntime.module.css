@@ -47,4 +47,9 @@
   padding: 1px 7px;
 }
 
-.digest { display: inline-block; max-width: 22ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+.imageId, .consumers { overflow-wrap: anywhere; }
+.consumers { margin: 0; padding: 0; list-style: none; }
+.consumers li + li { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--rule3); }
+.consumers a { display: block; }
+.consumers a span { display: block; font-size: 11.5px; }
+.evidence { color: var(--dim); font-size: 11.5px; margin-top: 3px; }

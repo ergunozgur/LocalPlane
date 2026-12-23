@@ -18,8 +18,7 @@ export function LifecyclePanel({
   capability: Capability | null;
   intent?: ServiceIntent;
 }): JSX.Element {
-  // No plan has been published for this unit from here, so there is no `PlanExecution` to
-  // read — and the gate says `not_assessed` rather than guessing from the capability.
+  // Only Composer reads the published preview's execution gate.
   const gate = executionGate(null);
 
   return (
@@ -31,7 +30,7 @@ export function LifecyclePanel({
         <div className={styles.gate}>
           <span className="label">Execution</span>
           <span className={styles.gateValue}>
-            {gate.state.replace(/_/g, ' ')} — no plan has been published from this page
+            {gate.state.replace(/_/g, ' ')} here — review the published preview in Composer
           </span>
         </div>
 

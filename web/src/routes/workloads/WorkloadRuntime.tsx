@@ -10,15 +10,17 @@
  *    `docker system info`, so storage driver, cgroup version, image and volume counts and
  *    live-restore have no contract. They are named as unavailable rather than omitted,
  *    because the shape of what is missing is itself useful.
- *  - **Images**: derived from the containers, so this is honestly *images in use* — an image
- *    pulled but not running cannot appear, and no size is reported by anything.
+ *  - **Images**: derived from stored containers, including stopped and retained records.
+ *    There is no independent image inventory.
  *  - **Runtimes**: compose-backed and standalone Docker are distinguishable from evidence
  *    already published. The rest carry the Engine plate's point — that Workloads is the
  *    domain and Docker is only what is present today — as explicitly undetectable, not as
  *    absent.
  */
 import { useCallback } from 'react';
+import { Link } from 'react-router-dom';
 import { endpoints } from '@/api/endpoints';
+import type { DockerContainer } from '@/api/types';
 import { useResource } from '@/hooks/useResource';
 import { useEstateCounts, useHostName } from '@/hooks/useEstateCounts';
 import { Plate, PlateBody, PlateFoot, PlateHead } from '@/components/primitives/Plate';
@@ -34,10 +36,12 @@ import {
   engineFacts,
   groupContainers,
   imagesInUse,
+  inventoryMembership,
   runtimeRows,
   type RuntimeRow,
 } from '@/domain/workloads';
-import { formatRelative } from '@/domain/format';
+import { formatRelative, formatTimestamp } from '@/domain/format';
+import { freshness } from '@/domain/vocabulary';
 import styles from './WorkloadRuntime.module.css';
 
 /** A fact the design shows that no contract in this build supplies. */
@@ -66,6 +70,9 @@ export function WorkloadRuntime(): JSX.Element {
         const groups = groupContainers(latestSighted);
         const engine = engineFacts(list.last_sweep, list.containers);
         const images = imagesInUse(list.containers);
+        const unknownIds = images.filter((row) => row.imageId === null).length;
+        const knownIds = images.length - unknownIds;
+        const inventory = list.last_sweep;
         const rows = runtimeRows(groups, list.last_sweep);
         const runtimeCaveat = list.last_sweep ? (
           SweepCaveat({ sweep: list.last_sweep })
@@ -210,46 +217,58 @@ export function WorkloadRuntime(): JSX.Element {
                 <Plate quiet>
                   <PlateHead
                     title="Images in stored records"
-                    meta="derived from retained container observations, not the daemon image list"
-                    asOf={meta.fetchedAt.toLocaleTimeString()}
-                    chips={<span className={styles.countChip}>{images.length}</span>}
+                    meta={inventory
+                      ? `Latest inventory: ${inventory.status} · ${freshness(inventory.freshness).label}`
+                      : 'No inventory recorded'}
+                    asOf={formatTimestamp(inventory?.completed_at)}
+                    chips={
+                      <span className={styles.countChip}>
+                        {knownIds} known {knownIds === 1 ? 'ID' : 'IDs'}
+                        {unknownIds > 0 && ` · ${unknownIds} ${unknownIds === 1 ? 'record' : 'records'} without ID`}
+                      </span>
+                    }
                   />
                   <DataTable
-                    caption="Images in use"
+                    caption="Images in use by stored container record"
                     rows={images}
-                    rowKey={(row) => row.reference}
+                    rowKey={(row) => row.key}
                     emptyState={
                       <Empty
-                        title="No stored image references"
-                        explanation="No retained container record reports an image reference."
+                        title="No stored containers"
+                        explanation="There are no container records to check for image IDs."
                       />
                     }
                     columns={[
                       {
-                        key: 'reference',
-                        header: 'Reference',
-                        render: (row) => <span className="mono">{row.reference}</span>,
-                      },
-                      {
-                        key: 'digest',
-                        header: 'Digest',
+                        key: 'imageId',
+                        header: 'Engine image ID',
+                        width: '36%',
                         render: (row) => (
-                          <span className={styles.digest} title={row.imageId ?? undefined}>
-                            <Value value={row.imageId} mono />
-                          </span>
+                          <div className={styles.imageId}>
+                            {row.imageId === null ? 'Not reported' : <span className="mono">{row.imageId}</span>}
+                            {row.consumers.length > 1 && (
+                              <div className={styles.evidence}>{row.consumers.length} containers</div>
+                            )}
+                          </div>
                         ),
                       },
                       {
                         key: 'used',
-                        header: 'Used by',
-                        render: (row) => <span className="mono">{row.usedBy.join(', ')}</span>,
+                        header: 'Container · reference',
+                        render: (row) => (
+                          <ul className={styles.consumers}>
+                            {row.consumers.map((container) => (
+                              <ImageConsumer key={container.object_id} container={container} />
+                            ))}
+                          </ul>
+                        ),
                       },
                     ]}
                   />
-                  <PlateFoot source="derived from retained container records">
+                  <PlateFoot source="stored containers, not a daemon image list">
                     <span className={styles.aside}>
-                      retained image references, not the daemon's image list — an image that is
-                      pulled but not recorded cannot appear here, and nothing reports a size
+                      The same tag can appear under different Engine image IDs. Records without an
+                      ID are listed separately. Engine IDs are not registry manifest digests or update checks.
                     </span>
                   </PlateFoot>
                 </Plate>
@@ -259,6 +278,25 @@ export function WorkloadRuntime(): JSX.Element {
         );
       }}
     </ResourceView>
+  );
+}
+
+function ImageConsumer({ container }: { container: DockerContainer }): JSX.Element {
+  const { object_id, name, container_id, image, observation, runtime } = container;
+  return (
+    <li>
+      <Link to={`/workloads/${encodeURIComponent(object_id)}`}>
+        {name} <span className="mono">{container_id}</span>
+      </Link>
+      <div>
+        {image.reference ? <span className="mono">{image.reference}</span> : 'Reference not reported'}
+      </div>
+      <div className={styles.evidence}>
+        {inventoryMembership(container.observed_in_latest_sweep).label}
+        {' · '}observation: {freshness(observation?.freshness).label}
+        {' · '}recorded state: {runtime.state ?? 'unknown'}
+      </div>
+    </li>
   );
 }
 

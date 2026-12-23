@@ -1,17 +1,8 @@
 .plate { height: 100%; display: flex; flex-direction: column; }
-.heading {
-  font-family: var(--serif);
-  font-size: 14px;
-  font-weight: 400;
-  letter-spacing: 0.005em;
-  color: var(--dim);
-  margin-bottom: 6px;
-  padding-bottom: 5px;
-  border-bottom: 1px solid var(--rule3);
-}
 .sweepRow { display: inline-flex; align-items: center; gap: 7px; flex-wrap: wrap; }
 .count { font-family: var(--mono); font-size: 11px; color: var(--faint); }
-.capabilities { margin-top: 11px; }
+.provider { display: block; font-family: var(--mono); font-size: 11px; }
+.action { color: var(--dim); font-size: 11.5px; }
 
 .caveat {
   margin: 0 0 8px;

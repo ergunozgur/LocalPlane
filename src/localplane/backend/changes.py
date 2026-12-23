@@ -33,9 +33,10 @@ from __future__ import annotations
 import logging
 import sqlite3
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Mapping
+from typing import Any, Iterator, Mapping
 
 from localplane.backend.db.database import Database, to_json
 from localplane.backend.db.repositories import (
@@ -111,6 +112,9 @@ from localplane.backend.domain.runs import (
     assess_validity,
 )
 from localplane.backend.runs import ObservationAttempt, OperationExecutor, RunRefused, RunService
+from localplane.backend import operator_choice, profile_execution, profile_recovery
+from localplane.backend.operator_choice import ApplyDecision, RecoveryDecision
+from localplane.backend.domain.profile import PlannedProfile, Reading
 
 LOG = logging.getLogger("localplane.backend.changes")
 
@@ -125,6 +129,11 @@ LOG = logging.getLogger("localplane.backend.changes")
 #: write-boundary rules exist to make unstorable, and the schema agrees.
 CANCELLABLE_STATES = (RunState.PREVIEW, RunState.AWAITING_CONFIRMATION)
 _APPLIABLE = {str(s) for s in CANCELLABLE_STATES}
+_SYSTEMD_ACTIONS = {
+    OperationType.SYSTEMD_SERVICE_START,
+    OperationType.SYSTEMD_SERVICE_STOP,
+    OperationType.SYSTEMD_SERVICE_RESTART,
+}
 
 
 @dataclass(frozen=True)
@@ -195,10 +204,14 @@ class ChangeService:
         database: Database,
         runs: RunService,
         executors: Mapping[OperationType, OperationExecutor],
+        *,
+        profile_transport: profile_execution.ProfileTransport | None = None,
     ) -> None:
         self._db = database
         self._runs = runs
         self._executors = dict(executors)
+        self._profile_transport = profile_transport
+        self.profile_inspector: profile_recovery.Inspector | None = None
         self.confirmations = ConfirmationRepository(database)
         self.checkpoints = CheckpointRepository(database)
         self.changes = ChangeRepository(database)
@@ -282,7 +295,8 @@ class ChangeService:
                              "a confirmation must name the preview this run published",
                              {"run_id": run.run_id, "preview_id": preview_id,
                               "run_preview_id": run.preview.preview_id})
-        if expected_preview_digest not in (None, run.preview.preview_digest):
+        if (expected_preview_digest not in (None, run.preview.preview_digest)
+                or (run.preview.change_kind == "profile" and expected_preview_digest is None)):
             raise RunRefused("preview_digest_mismatch",
                              "the plan you are confirming is not the plan this run published",
                              {"expected": expected_preview_digest,
@@ -513,6 +527,23 @@ class ChangeService:
         management_path: ManagementPathVerdict,
         systemd_lifecycle_context: SystemdLifecycleContext | None = None,
     ) -> ApplyOutcome:
+        return self._apply(run, management_path, systemd_lifecycle_context)
+
+    def operator_apply(
+        self, run: RunRecord, management_path: ManagementPathVerdict, *,
+        preview_id: str, expected_preview_digest: str,
+        systemd_lifecycle_context: SystemdLifecycleContext | None = None,
+    ) -> ApplyOutcome:
+        """Only for the session route that received explicit acceptance of these outcomes."""
+        decision = ApplyDecision(preview_id, expected_preview_digest, management_path,
+                                 systemd_lifecycle_context, f"apl_{uuid.uuid4().hex}")
+        return self._apply(run, management_path, systemd_lifecycle_context, decision)
+
+    def _apply(
+        self, run: RunRecord, management_path: ManagementPathVerdict,
+        systemd_lifecycle_context: SystemdLifecycleContext | None,
+        decision: ApplyDecision | None = None,
+    ) -> ApplyOutcome:
         """Execute the published plan. The only path in LocalPlane that writes to a host.
 
         Nothing is replanned into something else. The Run names the operation, the object, the
@@ -535,30 +566,62 @@ class ChangeService:
         6. cross the boundary: create the Change;
         7. mark the dispatch, send it, record what came back.
         """
-        executor = self._executor(run)
-        run = self._acquire(run)
-        try:
-            record = self._require_target(run)
-            self._require_executable_preview(run)
-            self._plan_now(run, management_path, record=record,
-                           systemd_lifecycle_context=systemd_lifecycle_context)
-            attempt_id = f"att_{uuid.uuid4().hex}"
-            run = self._consume_confirmation(run, attempt_id)
-        except RunRefused as refusal:
-            with self._db.transaction():
-                self._append(run.run_id, RunEvent.APPLY_REFUSED, detail={
-                    "code": refusal.code, "change_created": False, "host_effect": "none",
-                    **refusal.detail})
-                self.locks.release(run.run_id)
-            raise
+        run = self._reread(run)
+        if decision:
+            decision.check(run)
+            operator_choice.require_executable(run, self._runs.published_plan(run), published=True)
+        profile = run.preview.change_kind == "profile"
+        executor = self._profile_provider() if profile else self._executor(run)
+        if decision:
+            # One transaction: a crash can leave neither a detached grant nor
+            # an orphan lock without a decision identifying its owner.
+            with self._acquiring(run) as run:
+                record = self._require_target(run)
+                plan = self._plan_now(run, management_path, record=record,
+                                      systemd_lifecycle_context=systemd_lifecycle_context,
+                                      decision=decision)
+                run = self._consume_operator_apply(run, decision)
+        else:
+            run = self._acquire(run)
+            try:
+                record = self._require_target(run)
+                self._require_executable_preview(run)
+                plan = self._plan_now(run, management_path, record=record,
+                                      systemd_lifecycle_context=systemd_lifecycle_context)
+                if profile:
+                    profile_execution.authorize(executor, plan.change)
+                run = self._consume_confirmation(run, f"att_{uuid.uuid4().hex}")
+            except RunRefused as refusal:
+                with self._db.transaction():
+                    self._append(run.run_id, RunEvent.APPLY_REFUSED, detail={
+                        "code": refusal.code, "change_created": False, "host_effect": "none",
+                        **refusal.detail})
+                    self.locks.release(run.run_id)
+                raise
 
+        if profile:
+            return ApplyOutcome(*profile_execution.apply(self, executor, run, plan.change, management_path))
         checkpoint, correlation = self._prepare(run, record, executor)
         # For a guarded change the host side takes on the reversal *before* the boundary,
         # and the store refuses the Change without it. Everything after this line can
         # therefore assume that if the operator's path disappears, something on the host
         # will put the value back without being asked again.
-        guard = self._arm_guard(run, checkpoint, executor) if _is_guarded(run) else None
-        change = self._cross(run, checkpoint, correlation)
+        # A competing owner can make ordinary eligibility 'blocked' even though
+        # a guard was offered. The operator path must still arm that guard.
+        guarded = plan.guard.available if decision else _is_guarded(run)
+        guard = self._arm_guard(run, checkpoint, executor) if guarded else None
+        if decision:
+            try:
+                change = self._cross(run, checkpoint, correlation, decision=decision)
+            except RunRefused as refusal:
+                self._release_guard(run, guard, executor, refusal.code)
+                self._step(run.run_id, RunEvent.APPLY_REFUSED, state=RunState.FAILED,
+                           state_from=run.state, finished_at=_now(),
+                           release=not self._operator_guard_pending(run),
+                           detail={"code": refusal.code, "change_created": False, "host_effect": "none"})
+                raise
+        else:
+            change = self._cross(run, checkpoint, correlation)
         run = self._reread(run)
 
         report = self._dispatch(run, change, executor)
@@ -595,8 +658,18 @@ class ChangeService:
 
     # ------------------------------------------------------------------- guarded keep
 
+    def _profile_provider(self) -> profile_execution.ProfileTransport:
+        if self._profile_transport is None:
+            raise RunRefused("execution_not_implemented", "Profile execution is unavailable.")
+        return self._profile_transport
+
+    def profile_rollback(self, run: RunRecord, *, expected_preview_digest: str) -> ApplyOutcome:
+        return ApplyOutcome(*profile_execution.settle(
+            self, self._profile_provider(), run, expected_preview_digest, keep=False))
+
     def guard_keep(
-        self, run: RunRecord, management_path: ManagementPathVerdict, *, acknowledge: bool
+        self, run: RunRecord, management_path: ManagementPathVerdict, *, acknowledge: bool,
+        expected_preview_digest: str | None = None,
     ) -> ApplyOutcome:
         """Settle a guarded change from the evidence *this* request carries.
 
@@ -620,8 +693,14 @@ class ChangeService:
         follows — ``rolled_back`` where the reading proves it, ``recovery_required`` where
         nothing does.
         """
-        executor = self._executor(run)
         run = self._reread(run)
+        if run.preview.change_kind == "profile":
+            if acknowledge is not True:
+                raise RunRefused("confirmation_required", "Keep requires explicit confirmation.")
+            return ApplyOutcome(*profile_execution.settle(
+                self, self._profile_provider(), run, expected_preview_digest,
+                keep=True, path=management_path))
+        executor = self._executor(run)
         if run.state != str(RunState.GUARDED):
             raise RunRefused("run_not_guarded",
                              "this run is not holding a guarded change",
@@ -659,6 +738,10 @@ class ChangeService:
             # own has gone is exactly the person who needs to be told what happened.
             report = executor.guard_status(guard.guard_id)
 
+        if (self.events.operator_apply_decided(run.run_id)
+                and report.phase is not GuardPhase.UNREACHABLE
+                and not operator_choice.matches_guard(guard, report)):
+            report = GuardReport(GuardPhase.UNREACHABLE, reason="guard_receipt_unconfirmed")
         if report.phase is GuardPhase.ARMED:
             # Still holding, and this request could not prove the connection.
             self._step(run.run_id, RunEvent.GUARD_KEEP_REFUSED, change_id=change.change_id,
@@ -821,6 +904,29 @@ class ChangeService:
         return self._recover(run, change, _recovery_reason(read.outcome, report.mutation),
                              {"guard_id": guard.guard_id, "reason": read.reason})
 
+    def refresh_operator_guards(self, host_id: str) -> None:
+        """Collect late receipts on completed interactive Runs, never disarm or replay.
+
+        A network refresh is not startup: another request can be writing, or
+        waiting for Keep. Never conclude such a Run or infer expiry from time.
+        """
+        for guard in self.guards.unsettled(host_id):
+            run = self._runs.runs.get(guard.run_id)
+            if (not run or not operator_choice.supports_guard_refresh(run)
+                    or run.state not in (RunState.FAILED, RunState.ROLLED_BACK, RunState.RECOVERY_REQUIRED)
+                    or not self.events.operator_apply_decided(run.run_id)):
+                continue
+            executor = self._executors.get(OperationType(run.operation))
+            if executor is None:
+                return
+            report = executor.guard_status(guard.guard_id)
+            if (report.phase not in (GuardPhase.DISARMED, GuardPhase.FIRED)
+                    or not operator_choice.matches_guard(guard, report)):
+                continue
+            change = self.changes.for_run(run.run_id)
+            self._record_guard_settlement(run, guard, report, "network_refresh",
+                                          change_id=change.change_id if change else None)
+
     def settle_interrupted_guards(
         self, host_id: str | None = None, executors: Mapping[str, OperationExecutor] | None = None
     ) -> list[RunGuardRecord]:
@@ -855,6 +961,9 @@ class ChangeService:
                     "operation": run.operation})
                 continue
             report = executor.guard_status(guard.guard_id)
+            if (self.events.operator_apply_decided(run.run_id)
+                    and not operator_choice.matches_guard(guard, report)):
+                continue
             if report.phase in (GuardPhase.ARMING, GuardPhase.ARMED, GuardPhase.UNREACHABLE):
                 LOG.warning("a connection guard is still outstanding", extra={
                     "guard_id": guard.guard_id, "run_id": run.run_id,
@@ -867,9 +976,10 @@ class ChangeService:
                 # The Run ended some other way and nobody collected the guard's account of
                 # itself. Recording it changes no Change: what happened to the Run happened,
                 # and this is the guard's own record of what it did about it.
-                self._record_guard_settlement(
+                if not self._record_guard_settlement(
                     run, guard, report, "settled_on_restart",
-                    change_id=change.change_id if change else None)
+                    change_id=change.change_id if change else None):
+                    continue
             refreshed = self.guards.get(guard.guard_id)
             assert refreshed is not None
             settled.append(refreshed)
@@ -916,10 +1026,35 @@ class ChangeService:
         statement of what it does and does not know.
         """
         settled: list[ChangeRecord] = []
+        profile_execution.interrupted_arming(self, host_id)
+        # Startup only. No Change means dispatch could not have begun. Leave
+        # any outstanding reversal alone until its holder reports settlement.
+        for row in self._db.query("""
+            SELECT l.run_id FROM object_write_locks l
+            JOIN run_events e ON e.run_id = l.run_id
+            WHERE e.event = 'confirmation_consumed'
+              AND json_extract(e.detail, '$.decision_policy') = ?
+              AND json_extract(e.detail, '$.purpose') = 'apply'
+              AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.run_id = l.run_id
+                              AND r.operation = 'network.profile.ipv4_static')
+              AND (? IS NULL OR l.host_id = ?)
+              AND NOT EXISTS (SELECT 1 FROM changes c WHERE c.run_id = l.run_id)
+              AND NOT EXISTS (SELECT 1 FROM run_guards g WHERE g.run_id = l.run_id
+                              AND (g.settled_at IS NULL OR g.settled_phase = 'unreachable'))
+        """, (operator_choice.POLICY, host_id, host_id)):
+            self._step(row["run_id"], RunEvent.APPLY_REFUSED, state=RunState.FAILED,
+                       state_from=self._state_of(row["run_id"]), release=True, finished_at=_now(),
+                       detail={"code": "interrupted_before_change", "change_created": False,
+                               "host_effect": "none"})
         for change in self.changes.unsettled(host_id):
             run = self._runs.runs.get(change.run_id)
             assert run is not None  # a change's run cannot be deleted
             if run.state == str(RunState.GUARDED):
+                if run.preview.change_kind == "profile" and not profile_execution.still_held(
+                        self, self._profile_transport, run, change):
+                    _, held = self._recover(run, change, RecoveryReason.GUARD_UNREACHABLE,
+                                            {"settled_by": "recovery_on_restart"})
+                    settled.append(held)
                 # A guarded Run is unsettled on purpose: it wrote, it proved what it wrote,
                 # and what it is waiting for is a connection nobody in this process can
                 # produce. `settle_interrupted_guards` runs first and has already asked the
@@ -929,7 +1064,8 @@ class ChangeService:
             recorded = (MutationOutcome(change.mutation_outcome)
                         if change.mutation_outcome else None)
             outcome = outcome_on_recovery(change.dispatch_began, recorded)
-            guarded = _is_guarded(run)
+            guarded = (run.preview.guard_availability == "available"
+                       or run.preview.change_kind == "profile")
             detail = {"outcome": str(outcome), "dispatch_began": change.dispatch_began,
                       "mutation_outcome_preserved": recorded is not None,
                       "settled_by": "recovery_on_restart"}
@@ -982,6 +1118,11 @@ class ChangeService:
     # ------------------------------------------------------------------------ lifecycle
 
     def _acquire(self, run: RunRecord) -> RunRecord:
+        with self._acquiring(run) as current:
+            return current
+
+    @contextmanager
+    def _acquiring(self, run: RunRecord) -> Iterator[RunRecord]:
         """Take the durable lock before anything is re-read, so nothing moves underneath."""
         with self._db.transaction():
             current = self._reread(run)
@@ -995,6 +1136,8 @@ class ChangeService:
                     "this run already has an execution holding its write lock",
                     {"run_id": current.run_id, "held_by_run_id": current.run_id})
             aspect = _lock_aspect(current)
+            if current.preview.change_kind in (CHANGE_KIND_FIELD, "profile"):
+                profile_execution.require_free_target(self._db, current)
             taken = self.locks.acquire(
                 host_id=current.host_id, object_id=current.object_id,
                 field=aspect, run_id=current.run_id, now=_now())
@@ -1008,7 +1151,61 @@ class ChangeService:
                     {"object_id": current.object_id, "field": aspect,
                      "held_by_run_id": other.run_id if other else None,
                      "acquired_at": other.acquired_at if other else None})
-            return current
+            yield current
+
+    def _spend_operator_choice(
+        self, run: RunRecord, purpose: str, attempt_id: str, *,
+        change: ChangeRecord | None = None,
+    ) -> ConfirmationRecord:
+        """Inside the consuming transaction. No unspent operator grant ever exists."""
+        preview = run.preview
+        grant = (self.recovery_confirmation_for(change) if change
+                 else self.confirmations.for_run(run.run_id, purpose))
+        now = _now()
+        if grant is not None:
+            operator_choice.require_reusable(run, grant, purpose)
+            if (grant.method == "typed"
+                    and grant.typed_statement != self._require_target(run).display_name):
+                raise RunRefused("confirmation_object_mismatch", "The confirmed target changed.")
+            if not self.confirmations.consume(confirmation_id=grant.confirmation_id,
+                                              attempt_id=attempt_id, now=now):
+                raise RunRefused("confirmation_already_consumed", "This grant was already used.")
+            return grant
+
+        grant = ConfirmationRecord(
+            confirmation_id=f"cnf_{uuid.uuid4().hex}", run_id=run.run_id, purpose=purpose,
+            preview_id=preview.preview_id, preview_digest=preview.preview_digest,
+            digest_version=preview.digest_version, required_method="acknowledge",
+            method="acknowledge", typed_statement=None, policy=operator_choice.POLICY,
+            source=CONFIRMATION_SOURCE_AUTHENTICATED, satisfied_at=now,
+            consumed_at=now, consumed_by_attempt_id=attempt_id)
+        self.confirmations.insert(vars(grant))
+        self._append(run.run_id, RunEvent.RECOVERY_CONFIRMATION_SATISFIED if change
+                     else RunEvent.CONFIRMATION_SATISFIED,
+                     change_id=change.change_id if change else None, occurred_at=now,
+                     detail={"confirmation_id": grant.confirmation_id, "purpose": purpose,
+                             "preview_id": preview.preview_id, "method": grant.method,
+                             "policy": grant.policy, "source": grant.source,
+                             "typed_statement": None, "attempt_id": attempt_id})
+        return grant
+
+    def _consume_operator_apply(self, run: RunRecord, decision: ApplyDecision) -> RunRecord:
+        """One reviewed decision covers each required purpose, in the lock transaction."""
+        purposes = [CONFIRMATION_PURPOSE_APPLY]
+        if _requires_self_impact_override(run):
+            purposes.append(CONFIRMATION_PURPOSE_SELF_IMPACT_OVERRIDE)
+        for purpose in purposes:
+            grant = self._spend_operator_choice(run, purpose, decision.attempt_id)
+            self._append(run.run_id, RunEvent.CONFIRMATION_CONSUMED, detail={
+                "confirmation_id": grant.confirmation_id, "purpose": purpose,
+                "attempt_id": decision.attempt_id, "decision_policy": operator_choice.POLICY,
+                "preview_id": decision.preview_id,
+                "expected_preview_digest": decision.expected_preview_digest})
+        if _arms_recovery(run):
+            self._runs.runs.set_state(run_id=run.run_id, state=str(RunState.ARMING))
+            self._append(run.run_id, RunEvent.ARMING_STARTED, state_from=run.state,
+                         state_to=str(RunState.ARMING), detail={"attempt_id": decision.attempt_id})
+        return self._reread(run)
 
     def _consume_confirmation(self, run: RunRecord, attempt_id: str) -> RunRecord:
         """Pass through ``awaiting_confirmation``, then consume the confirmation once.
@@ -1251,18 +1448,36 @@ class ChangeService:
         run: RunRecord,
         checkpoint: CheckpointRecord | None,
         correlation: dict[str, Any],
+        *,
+        profile_baseline: Reading | None = None,
+        decision: ApplyDecision | None = None,
     ) -> ChangeRecord:
         """The write boundary. After this transaction a Change exists.
 
-        Nothing has been written yet and the row says so: no dispatch marker, no outcome,
-        ``host_effect`` ``none``. What it asserts is that LocalPlane has entered the path on
+        Nothing has been written yet: no outcome, ``host_effect`` ``none``.
+        For a profile, commit the dispatch marker here too. A lease is already
+        outstanding and interruption must not release its lock as "never sent".
+        What it asserts is that LocalPlane has entered the path on
         which a write may occur, which is the only thing that can honestly be recorded before
         one is attempted.
         """
         change_id = f"chg_{uuid.uuid4().hex}"
-        attempt_id = f"apl_{uuid.uuid4().hex}"
+        attempt_id = decision.attempt_id if decision else f"apl_{uuid.uuid4().hex}"
         preview = run.preview
+        if preview.change_kind == "profile":
+            attempt_id = self.confirmation_for(run.run_id).consumed_by_attempt_id
         with self._db.transaction():
+            if decision:
+                if self._reread(run).state != run.state or not self.locks.for_run(run.run_id):
+                    raise RunRefused("run_not_appliable", "This attempt no longer owns the run.")
+                latest = self._plan_now(run, decision.path, systemd_lifecycle_context=decision.context,
+                                        decision=decision)
+                if latest.evidence.observation_id != correlation.get("observation_id"):
+                    raise RunRefused("preview_stale", "The execution observation has been superseded.")
+                if preview.guard_availability == "available":
+                    guard = self.guards.for_run(run.run_id)
+                    if not operator_choice.guard_current(guard):
+                        raise RunRefused("guard_expired", "The guard is no longer available.")
             self._runs.runs.set_state(run_id=run.run_id, state=str(RunState.APPLYING))
             self.changes.insert({
                 "change_id": change_id,
@@ -1284,8 +1499,15 @@ class ChangeService:
                          state_from=run.state, state_to=str(RunState.APPLYING),
                          detail={"change_id": change_id,
                                  "checkpoint_id": checkpoint.checkpoint_id if checkpoint else None,
-                                 "recovery_armed": checkpoint is not None,
+                                 "recovery_armed": checkpoint is not None or preview.change_kind == "profile",
                                  "apply_attempt_id": attempt_id, "host_effect": "none"})
+            if preview.change_kind == "profile":
+                if profile_baseline is None:
+                    raise RunRefused("profile_checkpoint_missing", "A profile lease is required.")
+                self.changes.update(change_id, {"dispatch_began_at": _now()})
+                self._append(run.run_id, RunEvent.MUTATION_DISPATCHED, change_id=change_id,
+                             detail={"stage": "save", "attempt_id": attempt_id,
+                                     "expected": profile_baseline.model_dump(mode="json")})
         LOG.info("write boundary crossed", extra={
             "run_id": run.run_id, "change_id": change_id, "object_id": run.object_id,
             **_change_log(preview), "host_effect": "none"})
@@ -1302,6 +1524,16 @@ class ChangeService:
         ``write_unknown``.
         """
         request = _apply_request(change)
+        if (run.preview.guard_availability == "available"
+                and self.events.operator_apply_decided(run.run_id)):
+            guard = self.guards.for_run(run.run_id)
+            live = executor.guard_status(guard.guard_id) if guard else None
+            if (not guard or not live or live.phase != GuardPhase.ARMED
+                    or not operator_choice.matches_guard(guard, live)
+                    or live.detail.get("expires_at") != guard.expires_at
+                    or not operator_choice.guard_current(guard)):
+                return MutationReport(MutationOutcome.NOT_WRITTEN, "guard_not_armed",
+                                      change.apply_attempt_id)
         self._step(run.run_id, RunEvent.MUTATION_DISPATCHED, change_id=change.change_id,
                    change={"dispatch_began_at": _now()},
                    detail={"attempt_id": change.apply_attempt_id,
@@ -1358,7 +1590,7 @@ class ChangeService:
             # than assumed because the store would refuse the row and a clear refusal here
             # is a better failure than an IntegrityError three lines later.
             raise RunRefused("confirmation_required",
-                             "a guarded execution requires this run's consumed typed confirmation",
+                             "a guarded execution requires this run's consumed confirmation",
                              {"run_id": run.run_id})
 
         guard_id = f"grd_{uuid.uuid4().hex}"
@@ -1437,6 +1669,25 @@ class ChangeService:
         nobody is expecting.
         """
         report = executor.disarm_guard(guard_id)
+        if self.events.operator_apply_decided(run.run_id):
+            guard = self.guards.get(guard_id)
+            assert guard is not None
+            self._record_guard_settlement(run, guard, report, refusal.code, arm_refusal=refusal)
+        else:
+            self._record_legacy_guard_refusal(guard_id, report, refusal)
+        self._step(run.run_id, RunEvent.GUARD_ARMING_FAILED, state=RunState.FAILED,
+                   state_from=run.state, host_effect=str(HostEffect.NONE),
+                   finished_at=_now(), release=not self._operator_guard_pending(run),
+                   detail={"code": refusal.code, "guard_id": guard_id,
+                           "guard_phase": str(report.phase), "change_created": False,
+                           "host_effect": "none", **refusal.detail})
+        LOG.error("connection guard could not be armed; nothing was applied", extra={
+            "run_id": run.run_id, "guard_id": guard_id, "code": refusal.code,
+            "guard_phase": str(report.phase)})
+
+    def _record_legacy_guard_refusal(
+        self, guard_id: str, report: GuardReport, refusal: GuardRefused,
+    ) -> None:
         columns: dict[str, Any] = {
             "settled_at": _now(),
             "settled_phase": str(report.phase),
@@ -1459,15 +1710,6 @@ class ChangeService:
             columns["holder_id"] = report.holder_id or "unknown"
         with self._db.transaction():
             self.guards.update(guard_id, columns)
-        self._step(run.run_id, RunEvent.GUARD_ARMING_FAILED, state=RunState.FAILED,
-                   state_from=run.state, host_effect=str(HostEffect.NONE),
-                   finished_at=_now(), release=True,
-                   detail={"code": refusal.code, "guard_id": guard_id,
-                           "guard_phase": str(report.phase), "change_created": False,
-                           "host_effect": "none", **refusal.detail})
-        LOG.error("connection guard could not be armed; nothing was applied", extra={
-            "run_id": run.run_id, "guard_id": guard_id, "code": refusal.code,
-            "guard_phase": str(report.phase)})
 
     def _hold(
         self, run: RunRecord, change: ChangeRecord, guard: RunGuardRecord
@@ -1514,6 +1756,10 @@ class ChangeService:
         self._record_guard_settlement(run, guard, report, reason, change_id=change_id)
         return report
 
+    def _operator_guard_pending(self, run: RunRecord) -> bool:
+        guard = self.guards.for_run(run.run_id)
+        return bool(guard and not guard.settled and self.events.operator_apply_decided(run.run_id))
+
     def _record_guard_settlement(
         self,
         run: RunRecord,
@@ -1521,13 +1767,21 @@ class ChangeService:
         report: GuardReport,
         reason: str,
         change_id: str | None = None,
-    ) -> None:
+        *,
+        arm_refusal: GuardRefused | None = None,
+    ) -> bool:
         """Write what became of a guard, once, and put it in the transcript.
 
         The reversal is recorded in the same three-valued vocabulary every other write on
         this path uses, and it is never derived from what the target holds afterwards — the
         same rule the apply's own outcome follows, for the same reason.
         """
+        interactive = self.events.operator_apply_decided(run.run_id)
+        if interactive and (report.phase not in (GuardPhase.DISARMED, GuardPhase.FIRED, GuardPhase.LOST)
+                            or not operator_choice.matches_guard(guard, report, arm_refusal=arm_refusal)):
+            # Unreachable is not terminal. Leave this guard in the startup poll
+            # set and retain its lock: it could still undo a later write.
+            return False
         columns: dict[str, Any] = {
             "settled_at": _now(),
             "settled_phase": str(report.phase),
@@ -1535,11 +1789,21 @@ class ChangeService:
             "settled_detail": to_json({"settled_because": reason, **report.detail}),
         }
         if report.phase is GuardPhase.FIRED:
+            if not guard.armed:
+                # The holder's report can outlive a lost arm acknowledgement.
+                # Recover the actual evidence, never invent a holder or deadline.
+                if not (report.holder_id and report.detail.get("armed_at")
+                        and report.detail.get("expires_at")):
+                    return False
+                columns.update(armed_at=report.detail["armed_at"], holder_id=report.holder_id,
+                               expires_at=report.detail["expires_at"])
             outcome = report.mutation.outcome if report.mutation else MutationOutcome.WRITE_UNKNOWN
             columns["fired_at"] = report.fired_at or _now()
             columns["reversal_outcome"] = str(outcome)
             columns["reversal_reason"] = report.mutation.reason if report.mutation else None
         with self._db.transaction():
+            if interactive and self.guards.get(guard.guard_id) != guard:
+                return False  # another request already recorded the receipt
             self.guards.update(guard.guard_id, columns)
             self._append(run.run_id, RunEvent.GUARD_SETTLED, change_id=change_id,
                          detail={"guard_id": guard.guard_id, "phase": str(report.phase),
@@ -1547,10 +1811,15 @@ class ChangeService:
                                  "reversal_outcome": columns.get("reversal_outcome"),
                                  "reversal_reason": columns.get("reversal_reason"),
                                  "fired_at": columns.get("fired_at")})
+            if interactive and run.state in (RunState.FAILED, RunState.ROLLED_BACK):
+                # _finish intentionally retained the lock until this transaction.
+                # A recovery-required Change still needs its separate resolution.
+                self.locks.release(run.run_id)
         LOG.info("connection guard settled", extra={
             "run_id": run.run_id, "guard_id": guard.guard_id, "phase": str(report.phase),
             "settled_because": reason,
             "reversal_outcome": columns.get("reversal_outcome")})
+        return True
 
     # -------------------------------------------------------------------- verification
 
@@ -1581,7 +1850,7 @@ class ChangeService:
 
     def _read_back(
         self, run: RunRecord, change: ChangeRecord, executor: OperationExecutor,
-        expectation: Expectation,
+        expectation: Expectation, *, decision: RecoveryDecision | None = None,
     ) -> _ReadBack:
         """Re-observe the target, check the reading is the right kind, and hand it over.
 
@@ -1612,6 +1881,10 @@ class ChangeService:
                 or observation.provider != preview.verification_provider):
             return _ReadBack(VerificationOutcome.SOURCE_INCOMPATIBLE, observation.observation_id,
                              reason="observation_source_incompatible")
+
+        if ((decision or self.events.operator_apply_decided(run.run_id))
+                and not operator_choice.matches_target(self._runs.objects, run, attempt.record)):
+            return _ReadBack(VerificationOutcome.TARGET_ABSENT, reason="target_identity_changed")
 
         proof = executor.prove(observation.facts, expectation)
         return _ReadBack(proof.outcome, observation.observation_id, proof.value, proof.state,
@@ -1769,10 +2042,12 @@ class ChangeService:
         own. The result and the host effect are this method's own and are never overridden.
         """
         settled = self._require_change(change.change_id)
+        release = recovery is None and not self._operator_guard_pending(run) and not (
+            run.preview.change_kind == "profile" and result == ChangeResult.FAILED)
         self._step(
             run.run_id, RunEvent.RUN_FINISHED, change_id=change.change_id, state=state,
             state_from=run.state, host_effect=settled.host_effect, finished_at=_now(),
-            release=recovery is None,
+            release=release,
             change={"result": str(result), "recovery_reason": str(recovery) if recovery else None,
                     "finished_at": _now()},
             detail={**(detail or {}),
@@ -1782,7 +2057,7 @@ class ChangeService:
         LOG.info("run finished", extra={
             "run_id": run.run_id, "change_id": change.change_id, "state": str(state),
             "result": str(result), "host_effect": settled.host_effect,
-            "lock_released": recovery is None})
+            "lock_released": release})
         return self._reread(run), self._require_change(change.change_id)
 
     # ------------------------------------------------------------------- recovery: reading
@@ -1963,7 +2238,7 @@ class ChangeService:
                                               management_path, recovery_revision=recovery_revision,
                                               assessment_only=True)
         try:
-            self._guard_systemd_handlers(run, change, executor)
+            self._guard_recovery_handlers(run, change, executor)
         except RunRefused as refusal:
             self._refuse_recovery(run, change, attempt, refusal)
             return self._recovery_outcome(change, attempt.attempt_id)
@@ -1989,6 +2264,54 @@ class ChangeService:
         systemd_lifecycle_context: SystemdLifecycleContext | None = None,
         recovery_revision: int | None = None,
         confirmation_id: str | None = None,
+    ) -> RecoveryOutcome:
+        return self._retry(change, management_path, systemd_lifecycle_context,
+                           recovery_revision, confirmation_id)
+
+    def operator_retry(
+        self, change: ChangeRecord, management_path: ManagementPathVerdict, *,
+        recovery_revision: int, expected_recovery_reason: str,
+        systemd_lifecycle_context: SystemdLifecycleContext | None = None,
+    ) -> RecoveryOutcome:
+        decision = RecoveryDecision(recovery_revision, expected_recovery_reason)
+        change = self._reviewed_hold(change, decision)
+        return self._retry(change, management_path, systemd_lifecycle_context,
+                           recovery_revision, None, decision)
+
+    def _reviewed_hold(self, change: ChangeRecord, decision: RecoveryDecision) -> ChangeRecord:
+        current = self.changes.get(change.change_id)
+        if not current or current.run_id != change.run_id:
+            raise RunRefused("change_not_found", "The reviewed change is unavailable.")
+        run = self._recovery_run(current)
+        operator_choice.require_supported(run)
+        lock = self._require_open_hold(current, run)
+        if (lock.host_id != run.host_id or lock.field != _lock_aspect(run)
+                or current.operation != run.operation or current.host_id != run.host_id
+                or current.object_id != run.object_id or current.preview_id != run.preview.preview_id):
+            raise RunRefused("recovery_hold_not_held", "The hold does not match the reviewed change.")
+        if not decision.reason or current.recovery_reason != decision.reason:
+            raise RunRefused("recovery_reason_mismatch", "The reviewed recovery reason changed.")
+        if type(decision.revision) is not int:
+            raise RunRefused("recovery_revision_mismatch", "A recovery revision is required.")
+        self._check_recovery_revision(current, decision.revision)
+        guard = self.guards.for_run(run.run_id)
+        if guard and not self.events.operator_apply_decided(run.run_id):
+            self._require_inactive_guard(run, guard)
+        return current
+
+    def _require_inactive_guard(self, run: RunRecord, guard: RunGuardRecord) -> None:
+        if not guard.settled or guard.settled_phase == GuardPhase.UNREACHABLE:
+            report = self._executor(run).guard_status(guard.guard_id)
+            if (report.phase not in (GuardPhase.DISARMED, GuardPhase.FIRED)
+                    or not operator_choice.matches_guard(guard, report)):
+                raise RunRefused("recovery_executor_completion_unknown",
+                                 "The original guard may still reverse this change.")
+
+    def _retry(
+        self, change: ChangeRecord, management_path: ManagementPathVerdict,
+        systemd_lifecycle_context: SystemdLifecycleContext | None,
+        recovery_revision: int | None, confirmation_id: str | None,
+        decision: RecoveryDecision | None = None,
     ) -> RecoveryOutcome:
         """Try again to reach the end state the original Change wanted. Operator-initiated.
 
@@ -2020,21 +2343,26 @@ class ChangeService:
         executor = self._executor(run)
         self._require_open_hold(change, run)
         record = self._require_target(run)
-        self._require_executable_preview(run)
         definition = self._runs.definition(OperationType(run.operation))
-        relation = self._require_path_evidence(run, definition, management_path)
+        if decision:
+            operator_choice.require_executable(run, self._runs.published_plan(run), published=True)
+            _, relation = assess_management_path_reason(
+                management_path, resource_id=run.object_id, applicable=definition.can_affect_management_path)
+        else:
+            self._require_executable_preview(run)
+            relation = self._require_path_evidence(run, definition, management_path)
 
         attempt = self._open_recovery_attempt(
             change, run, RecoveryActionKind.RETRY, relation, management_path,
-            recovery_revision=recovery_revision, confirmation_id=confirmation_id)
+            recovery_revision=recovery_revision, confirmation_id=confirmation_id, decision=decision)
 
         # Earlier handlers must be unable to dispatch before this reading is taken.
         try:
-            self._guard_systemd_handlers(run, change, executor)
+            self._guard_recovery_handlers(run, change, executor)
         except RunRefused as refusal:
             raise self._refuse_recovery(run, change, attempt, refusal) from None
         # 1 — what does the target hold now, and does the operation call that proof?
-        read = self._read_back(run, change, executor, _applied_expectation(change))
+        read = self._read_back(run, change, executor, _applied_expectation(change), decision=decision)
         attempt = self._recovery_evidence(run, change, attempt, read)
         try:
             self._guard_systemd_observation(run, read.observation_id)
@@ -2056,13 +2384,22 @@ class ChangeService:
         # re-planning against the record as it was before the sweep would refuse a perfectly
         # good retry with `observation_stale`, having just refreshed the very observation it
         # was complaining about.
-        record = self._require_target(run)
         try:
+            record = self._require_target(run)
+            if change.change_kind == CHANGE_KIND_ACTION and run.operation not in _SYSTEMD_ACTIONS:
+                # Only a positive mismatch permits another attempt. A failed sweep
+                # leaves the previous observation in the store, possibly still in TTL.
+                if (read.outcome is not VerificationOutcome.MISMATCH
+                        or record.observation is None
+                        or record.observation.observation_id != read.observation_id):
+                    raise RunRefused("recovery_observation_unavailable",
+                                     "a fresh reading of the target is required before retry", {})
             plan = self._recovery_plan_now(
                 run, record, management_path, change,
-                systemd_lifecycle_context=systemd_lifecycle_context)
+                systemd_lifecycle_context=systemd_lifecycle_context, decision=decision)
             request = self._recovery_request(run, change, record, executor, read, plan)
-            self._recovery_dispatch_marker(run, change, attempt, request, plan, confirmation_id)
+            self._recovery_dispatch_marker(run, change, attempt, request, plan, confirmation_id,
+                                           decision=decision, management_path=management_path)
         except RunRefused as refusal:
             raise self._refuse_recovery(run, change, attempt, refusal) from None
 
@@ -2076,10 +2413,10 @@ class ChangeService:
                 recovery_outcome_for(report.outcome, VerificationOutcome.NOT_ATTEMPTED))
 
         try:
-            self._guard_systemd_handlers(run, change, executor)
+            self._guard_recovery_handlers(run, change, executor)
             verified = self._read_back(
                 run, change, executor,
-                _applied_expectation(change, dict(request.correlation)))
+                _applied_expectation(change, dict(request.correlation)), decision=decision)
             self._guard_systemd_observation(run, verified.observation_id)
         except RunRefused as refusal:
             verified = _ReadBack(VerificationOutcome.VALUE_UNREADABLE, reason=refusal.code)
@@ -2147,13 +2484,28 @@ class ChangeService:
                 "type the object's name to record that you have dealt with this yourself",
                 {"change_id": change.change_id, "object_id": change.object_id})
 
+        return self._resolve(change, run, recovery_revision, note, operator_statement.strip())
+
+    def operator_release(
+        self, change: ChangeRecord, *, recovery_revision: int, expected_recovery_reason: str,
+        note: str | None = None,
+    ) -> RecoveryOutcome:
+        decision = RecoveryDecision(recovery_revision, expected_recovery_reason)
+        change = self._reviewed_hold(change, decision)
+        return self._resolve(change, self._recovery_run(change), recovery_revision, note, None, decision)
+
+    def _resolve(
+        self, change: ChangeRecord, run: RunRecord, recovery_revision: int | None,
+        note: str | None, statement: str | None, decision: RecoveryDecision | None = None,
+    ) -> RecoveryOutcome:
         # Reject any recovery state change that occurs while the observation is in flight.
         admitted_revision = self.recovery_revision(change)
         self._check_recovery_revision(change, recovery_revision)
         executor = self._executor(run)
-        self._guard_systemd_handlers(run, change, executor)
+        if run.operation in _SYSTEMD_ACTIONS:
+            self._guard_recovery_handlers(run, change, executor)
         # A read, never a write. It may fail, and a failure is recorded as one.
-        read = self._observe_for_recovery(run, change)
+        read = self._observe_for_recovery(run, change, decision=decision)
         self._guard_systemd_observation(run, read.observation_id)
 
         attempt_id = f"rcv_{uuid.uuid4().hex}"
@@ -2173,10 +2525,9 @@ class ChangeService:
                 "outcome": str(RecoveryAttemptOutcome.RESOLVED),
                 "releases_hold": 1,
                 "finished_at": now,
-                "operator_statement": operator_statement.strip(),
+                "operator_statement": statement,
                 "note": note,
             }
-            self.recovery_attempts.insert(row)
             self._append(run.run_id, RunEvent.RECOVERY_RESOLVED, change_id=change.change_id,
                          occurred_at=now,
                          detail={"attempt_id": attempt_id,
@@ -2185,8 +2536,10 @@ class ChangeService:
                                  "observation_id": read.observation_id,
                                  "observed": read.observed,
                                  "evidence_proves_intended_state": read.outcome.proved,
-                                 "operator_statement": operator_statement.strip(),
+                                 "operator_statement": statement,
+                                 **(decision.evidence() if decision else {}),
                                  "host_effect": "none", "host_mutated": False})
+            self.recovery_attempts.insert(row)
             self._append(run.run_id, RunEvent.RECOVERY_HOLD_RELEASED, change_id=change.change_id,
                          occurred_at=now,
                          detail={"attempt_id": attempt_id,
@@ -2283,9 +2636,7 @@ class ChangeService:
     # ------------------------------------------------------------------ recovery: internals
 
     def _guard_systemd_observation(self, run: RunRecord, observation_id: str | None) -> None:
-        if run.operation not in {str(OperationType.SYSTEMD_SERVICE_START),
-                                 str(OperationType.SYSTEMD_SERVICE_STOP),
-                                 str(OperationType.SYSTEMD_SERVICE_RESTART)}:
+        if run.operation not in _SYSTEMD_ACTIONS:
             return
         record = self._runs.objects.get(run.object_id)
         if (observation_id is None or not record or not record.observation
@@ -2298,10 +2649,8 @@ class ChangeService:
         if facts.get("current_job_state") != "none":
             raise RunRefused("recovery_systemd_job_unsettled", "systemd job state is not proven idle", {})
 
-    def _guard_systemd_handlers(self, run: RunRecord, change: ChangeRecord, executor: Any) -> None:
-        if run.operation not in {str(OperationType.SYSTEMD_SERVICE_START),
-                                 str(OperationType.SYSTEMD_SERVICE_STOP),
-                                 str(OperationType.SYSTEMD_SERVICE_RESTART)}:
+    def _guard_recovery_handlers(self, run: RunRecord, change: ChangeRecord, executor: Any) -> None:
+        if change.change_kind != CHANGE_KIND_ACTION:
             return
         candidates = []
         if change.dispatch_began_at:
@@ -2311,6 +2660,15 @@ class ChangeService:
                 candidates.append((attempt.mutation_attempt_id, attempt.execution_correlation, attempt.mutation_detail))
         for attempt_id, correlation, detail in candidates:
             correlation = correlation or {}
+            if run.operation not in _SYSTEMD_ACTIONS:
+                # No status RPC for these actions. Neither a grant nor the state
+                # seen by a subsequent sweep can settle an outstanding dispatch.
+                if (detail.get("handler_reply_validated") is not True
+                        or not attempt_id or detail.get("reply_attempt_id") != attempt_id
+                        or detail.get("action") != change.action):
+                    raise RunRefused("recovery_executor_completion_unknown",
+                                     "completion of a prior lifecycle dispatch is unknown", {})
+                continue
             # A well-formed provider result is emitted only after the dispatch handler returned.
             trusted_reply = (detail.get("handler_reply_validated") is True
                              and detail.get("agent_instance_id") == correlation.get("agent_instance_id")
@@ -2323,13 +2681,17 @@ class ChangeService:
 
     def _recovery_run(self, change: ChangeRecord) -> RunRecord:
         run = self._runs.runs.get(change.run_id)
+        if run and run.preview.change_kind == "profile":
+            raise RunRefused("profile_recovery_required",
+                             "Scalar recovery cannot resolve a profile checkpoint.")
         if run is None:
             raise RunRefused("run_not_found", "the run this change belongs to is gone",
                              {"change_id": change.change_id, "run_id": change.run_id})
         return run
 
     def _require_open_hold(
-        self, change: ChangeRecord, run: RunRecord, ignore_attempt_id: str | None = None
+        self, change: ChangeRecord, run: RunRecord, ignore_attempt_id: str | None = None,
+        *, locked: bool = False,
     ) -> WriteLockRecord:
         """Recovery is what this Change ended in, nobody has released it, and it still holds.
 
@@ -2366,6 +2728,13 @@ class ChangeService:
                 "a recovery attempt against this change is already under way",
                 {"change_id": change.change_id, "attempt_id": in_flight.attempt_id,
                  "started_at": in_flight.started_at})
+        # A terminal holder phase cannot become armed again. Check it at
+        # admission (including ordinary recovery on an interactive Change),
+        # never by calling the agent while the database transaction is open.
+        if not locked and self.events.operator_apply_decided(run.run_id):
+            guard = self.guards.for_run(run.run_id)
+            if guard:
+                self._require_inactive_guard(run, guard)
         return lock
 
     def _require_open_hold_locked(
@@ -2380,7 +2749,7 @@ class ChangeService:
         a step of it must not read itself as somebody else's.
         """
         self._require_open_hold(
-            self._require_change(change.change_id), run, ignore_attempt_id)
+            self._require_change(change.change_id), run, ignore_attempt_id, locked=True)
 
     def _require_path_evidence(
         self,
@@ -2433,6 +2802,7 @@ class ChangeService:
         recovery_revision: int | None = None,
         confirmation_id: str | None = None,
         assessment_only: bool = False,
+        decision: RecoveryDecision | None = None,
     ) -> RecoveryAttemptRecord:
         """Record that a recovery attempt is under way, before it can do anything.
 
@@ -2469,6 +2839,8 @@ class ChangeService:
                                      "management_path": str(relation),
                                      "protection_evidence_id": management_path.evidence_id,
                                      "assessment_only": assessment_only,
+                                     **({**decision.evidence(), "guard_armed": False,
+                                         "automatic_rollback": False} if decision else {}),
                                      "host_effect": "none"})
         except sqlite3.IntegrityError as exc:
             raise RunRefused(
@@ -2500,6 +2872,7 @@ class ChangeService:
         self, run: RunRecord, record: ObjectRecord,
         management_path: ManagementPathVerdict, change: ChangeRecord,
         systemd_lifecycle_context: SystemdLifecycleContext | None = None,
+        decision: RecoveryDecision | None = None,
     ) -> RunPlan:
         """Re-derive every gate against current truth, and refuse a changed intention.
 
@@ -2527,6 +2900,10 @@ class ChangeService:
                 {"run_id": run.run_id, "change_id": change.change_id,
                  "reasons": [{"code": replanned.code, "detail": replanned.detail}]})
         _require_same_intended_outcome(change, replanned)
+        if decision:
+            operator_choice.require_executable(run, replanned)
+            operator_choice.require_current_target(self._runs.objects, run, record, replanned)
+            return replanned
         if replanned.execution.eligibility is not ExecutionEligibility.ELIGIBLE:
             raise RunRefused("execution_blocked", "executing this plan is blocked",
                              {"run_id": run.run_id,
@@ -2590,6 +2967,7 @@ class ChangeService:
     def _recovery_dispatch_marker(
         self, run: RunRecord, change: ChangeRecord, attempt: RecoveryAttemptRecord,
         request: MutationRequest, plan: RunPlan, confirmation_id: str | None = None,
+        *, decision: RecoveryDecision | None = None, management_path: ManagementPathVerdict | None = None,
     ) -> None:
         """Consume the authority and mark the dispatch durably. Then, and only then, send it.
 
@@ -2600,8 +2978,20 @@ class ChangeService:
         now = _now()
         with self._db.transaction():
             self._require_open_hold_locked(change, run, attempt.attempt_id)
-            confirmation = self.confirmations.outstanding(
-                run.run_id, CONFIRMATION_PURPOSE_RECOVERY_RETRY)
+            if decision or (change.change_kind == CHANGE_KIND_ACTION and run.operation not in _SYSTEMD_ACTIONS):
+                current = self._require_target(run).observation
+                if current is None or current.observation_id != attempt.evidence_observation_id:
+                    raise RunRefused("recovery_observation_unavailable",
+                                     "the retry observation has been superseded", {})
+            if decision:
+                assert management_path is not None
+                plan = self._recovery_plan_now(run, self._require_target(run), management_path, change,
+                                               plan.lifecycle_context, decision)
+                confirmation = self._spend_operator_choice(
+                    run, CONFIRMATION_PURPOSE_RECOVERY_RETRY, request.attempt_id, change=change)
+            else:
+                confirmation = self.confirmations.outstanding(
+                    run.run_id, CONFIRMATION_PURPOSE_RECOVERY_RETRY)
             if confirmation is None:
                 raise RunRefused(
                     "recovery_confirmation_required",
@@ -2611,11 +3001,11 @@ class ChangeService:
                       "method": run.preview.confirmation_method})
             if confirmation_id is not None and confirmation.confirmation_id != confirmation_id:
                 raise RunRefused("recovery_confirmation_mismatch", "recovery authority changed", {})
-            if (plan.confirmation.method is ConfirmationMethod.TYPED
+            if (not decision and plan.confirmation.method is ConfirmationMethod.TYPED
                     and confirmation.method != str(ConfirmationMethod.TYPED)):
                 raise RunRefused("recovery_confirmation_too_weak",
                                  "current policy requires typed confirmation", {})
-            if not self.confirmations.consume(
+            if not decision and not self.confirmations.consume(
                 confirmation_id=confirmation.confirmation_id,
                 attempt_id=request.attempt_id, now=now,
             ):
@@ -2633,6 +3023,9 @@ class ChangeService:
                          change_id=change.change_id, occurred_at=now,
                          detail={"attempt_id": attempt.attempt_id,
                                  "confirmation_id": confirmation.confirmation_id,
+                                 **({"decision_policy": operator_choice.POLICY,
+                                     "blockers": list(plan.execution.blockers),
+                                     "risk_tier": str(plan.risk.tier)} if decision else {}),
                                  "mutation_attempt_id": request.attempt_id})
             self._append(run.run_id, RunEvent.RECOVERY_MUTATION_DISPATCHED,
                          change_id=change.change_id, occurred_at=now,
@@ -2745,14 +3138,15 @@ class ChangeService:
                            "recovery_attempt_outcome": str(RecoveryAttemptOutcome.REFUSED),
                            "object_write_locked": self.locks.for_run(run.run_id) is not None})
 
-    def _observe_for_recovery(self, run: RunRecord, change: ChangeRecord) -> _ReadBack:
+    def _observe_for_recovery(self, run: RunRecord, change: ChangeRecord, *,
+                              decision: RecoveryDecision | None = None) -> _ReadBack:
         """A best-effort reading for a resolution. Never raises, never writes to the host."""
         executor = self._executors.get(OperationType(run.operation)) if _known_operation(
             run.operation) else None
         if executor is None:
             return _ReadBack(VerificationOutcome.OBSERVATION_UNAVAILABLE,
                              reason="execution_not_implemented")
-        return self._read_back(run, change, executor, _applied_expectation(change))
+        return self._read_back(run, change, executor, _applied_expectation(change), decision=decision)
 
     def _recovery_step(
         self, run: RunRecord, change: ChangeRecord, attempt: RecoveryAttemptRecord,
@@ -2821,6 +3215,7 @@ class ChangeService:
         executable = (
             str(ExecutionEligibility.ELIGIBLE),
             str(ExecutionEligibility.GUARDED),
+            str(ExecutionEligibility.PROFILE_CHECKPOINT),
             # A fourth path, and still not a softer one: reaching it required the plan to be
             # blocked by exactly one hazard and by nothing else, and it stays unexecutable
             # until an operator grants the separate authority that names it.
@@ -2840,6 +3235,7 @@ class ChangeService:
         self, run: RunRecord, management_path: ManagementPathVerdict,
         record: ObjectRecord | None = None,
         systemd_lifecycle_context: SystemdLifecycleContext | None = None,
+        decision: ApplyDecision | None = None,
     ) -> RunPlan:
         """Re-plan once, and refuse unless the published plan still describes what would happen.
 
@@ -2860,9 +3256,11 @@ class ChangeService:
         to an older request is not a gate about now.
         """
         record = record or self._require_target(run)
+        published = self._runs.published_plan(run)
         replanned = self._runs.replan(
             OperationType(run.operation), record, management_path,
-            systemd_lifecycle_context=systemd_lifecycle_context)
+            systemd_lifecycle_context=systemd_lifecycle_context,
+            profile=published.change if isinstance(published.change, PlannedProfile) else None)
         if isinstance(replanned, PlanRefused):
             raise RunRefused(
                 "preview_stale",
@@ -2871,7 +3269,7 @@ class ChangeService:
                  "reasons": [{"code": replanned.code, "detail": replanned.detail}]})
 
         validity = assess_validity(
-            self._runs.published_plan(run), run.preview.preview_digest, replanned,
+            published, run.preview.preview_digest, replanned,
             run.preview.digest_version)
         if validity.stale:
             raise RunRefused(
@@ -2881,6 +3279,11 @@ class ChangeService:
                 {"run_id": run.run_id, "preview_id": run.preview.preview_id,
                  "reasons": [{"code": r.code, "detail": r.detail} for r in validity.reasons]})
 
+        if decision:
+            decision.check(run)
+            operator_choice.require_executable(run, replanned)
+            operator_choice.require_current_target(self._runs.objects, run, record, replanned)
+            return replanned
         protection = replanned.protection
         definition = self._runs.definition(OperationType(run.operation))
         # **The two paths take mirror-image gates, and between them they leave no third
@@ -2923,7 +3326,7 @@ class ChangeService:
         )
         required = (
             ManagementPathRelation.ON_MANAGEMENT_PATH
-            if _is_guarded(run)
+            if _is_guarded(run) or run.preview.change_kind == "profile"
             else ManagementPathRelation.NOT_ON_MANAGEMENT_PATH
         )
         if asks_the_resource_relation and protection.management_path is not required:
@@ -2945,7 +3348,9 @@ class ChangeService:
         # since become ordinarily eligible, or blocked, or eligible under some other future
         # path, is not the document its authority was granted against.
         permitted = (
-            (ExecutionEligibility.SELF_IMPACT_OVERRIDE_REQUIRED,)
+            (ExecutionEligibility.PROFILE_CHECKPOINT,)
+            if run.preview.change_kind == "profile"
+            else (ExecutionEligibility.SELF_IMPACT_OVERRIDE_REQUIRED,)
             if _requires_self_impact_override(run)
             else (ExecutionEligibility.GUARDED,)
             if _is_guarded(run)
@@ -3132,6 +3537,8 @@ def _lock_aspect(run: RunRecord) -> str:
     desired state for something it only acts on. Either way one Run at a time per object and
     aspect, enforced by the database.
     """
+    if run.preview.change_kind == "profile":
+        return "network.profile"
     if run.preview.change_kind == CHANGE_KIND_ACTION:
         return ACTION_LOCK_ASPECT
     return run.preview.field or ""
@@ -3170,15 +3577,17 @@ def _arms_recovery(run: RunRecord) -> bool:
     what an operator was shown is what governs, and a plan that said its recovery mode was
     ``none`` must not acquire a checkpoint because a later build changed its mind.
     """
-    return run.preview.change_kind == CHANGE_KIND_FIELD
+    return run.preview.change_kind in (CHANGE_KIND_FIELD, "profile")
 
 
 def _change_identity_columns(preview: RunPreviewRecord) -> dict[str, Any]:
-    """What the Change is about, in whichever of the two shapes the plan published.
+    """What the Change is about, in the shape the plan published.
 
     Copied from the preview rather than re-derived: the Change records what the *published
     plan* said would happen, and a second derivation is a second thing that can disagree.
     """
+    if preview.change_kind == "profile":
+        return {"change_kind": "profile"}
     if preview.change_kind == CHANGE_KIND_ACTION:
         return {
             "change_kind": CHANGE_KIND_ACTION,
@@ -3201,6 +3610,8 @@ def _change_identity_columns(preview: RunPreviewRecord) -> dict[str, Any]:
 
 def _change_log(preview: RunPreviewRecord) -> dict[str, Any]:
     """The same two shapes, rendered for a log line rather than for a column."""
+    if preview.change_kind == "profile":
+        return {"change_kind": "profile"}
     if preview.change_kind == CHANGE_KIND_ACTION:
         return {"change_kind": CHANGE_KIND_ACTION, "action": preview.action,
                 "expected_state": preview.expected_state}

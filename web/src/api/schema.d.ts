@@ -23,6 +23,266 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/runs/{run_id}/profile-status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Profile Status
+         * @description Read the exact Run and Change. Neither probe the network nor dispatch an action.
+         */
+        get: operations["profile_status_api_v1_runs__run_id__profile_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/network/interfaces/{object_id}/operator-intent": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Operator Interface Intent
+         * @description Record one browser decision despite ownership risk. No host write or Run.
+         *
+         *     Adopt checks the next version against retained history, even after release.
+         *     Release retires only the named active version. New values require the exact
+         *     reviewed Linux inventory observation. Read history after a lost response.
+         */
+        post: operations["operator_interface_intent_api_v1_network_interfaces__object_id__operator_intent_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/runs/{run_id}/operator-apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Operator Apply Run
+         * @description Decide and apply one reviewed MTU or systemd service preview in a browser session.
+         *
+         *     The decision is for this Run only. A guard may still reverse a write unless separately
+         *     kept. Read the Run after a lost response; do not resubmit the decision.
+         */
+        post: operations["operator_apply_run_api_v1_runs__run_id__operator_apply_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/changes/{change_id}/recovery/operator-retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Operator Retry Recovery
+         * @description Check the original goal and permit one recovery attempt, not a rollback.
+         *
+         *     Requires a browser session. Read the Change after a lost response; never retry implicitly.
+         */
+        post: operations["operator_retry_recovery_api_v1_changes__change_id__recovery_operator_retry_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/changes/{change_id}/recovery/operator-release": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Operator Release Recovery
+         * @description Release this exact hold in a browser session. No host write or claim of restoration.
+         */
+        post: operations["operator_release_recovery_api_v1_changes__change_id__recovery_operator_release_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/network/interfaces/{object_id}/connectivity/profile/plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Plan Profile
+         * @description Publish a checkpointed IPv4 Run for review. No host mutation.
+         */
+        post: operations["plan_profile_api_v1_network_interfaces__object_id__connectivity_profile_plan_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/runs/{run_id}/profile-apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Apply Profile
+         * @description Spend one decision on the reviewed Ethernet IPv4 preview and start the original 60 s checkpoint.
+         */
+        post: operations["apply_profile_api_v1_runs__run_id__profile_apply_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/runs/{run_id}/profile-keep": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Keep Profile
+         * @description Destroy only this Change's verified checkpoint from a new affected-path connection.
+         */
+        post: operations["keep_profile_api_v1_runs__run_id__profile_keep_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/changes/{change_id}/recovery/profile-inspect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Inspect Profile Hold
+         * @description Check current IPv4 settings and call completion. No profile write or automatic release.
+         */
+        post: operations["inspect_profile_hold_api_v1_changes__change_id__recovery_profile_inspect_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/changes/{change_id}/recovery/profile-release": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Release Profile Hold
+         * @description Release only this reviewed lock. On reply loss read the Change; do not resubmit.
+         */
+        post: operations["release_profile_hold_api_v1_changes__change_id__recovery_profile_release_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/clock/observe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Observe System Clock */
+        post: operations["observe_system_clock_api_v1_system_clock_observe_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/kernel/observe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Observe System Kernel */
+        post: operations["observe_system_kernel_api_v1_system_kernel_observe_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/packages/observe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Observe System Packages */
+        post: operations["observe_system_packages_api_v1_system_packages_observe_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/storage/filesystems/observe": {
         parameters: {
             query?: never;
@@ -154,6 +414,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/network/interfaces/{object_id}/neighbours": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Observe Neighbours
+         * @description Read the selected physical interface's kernel cache once. No probing or storage.
+         */
+        post: operations["observe_neighbours_api_v1_network_interfaces__object_id__neighbours_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/network/interfaces/{object_id}/radio": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Observe Radio
+         * @description Read the selected physical interface once. No scan, probe, settings or retention.
+         */
+        post: operations["observe_radio_api_v1_network_interfaces__object_id__radio_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/network/interfaces/{object_id}/connectivity": {
         parameters: {
             query?: never;
@@ -168,6 +468,26 @@ export interface paths {
         get: operations["get_connectivity_api_v1_network_interfaces__object_id__connectivity_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/network/interfaces/{object_id}/connectivity/profile/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview Network Profile
+         * @description Compare one family against current stored evidence. No provider access, persistence or execution.
+         */
+        post: operations["preview_network_profile_api_v1_network_interfaces__object_id__connectivity_profile_preview_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -228,6 +548,29 @@ export interface paths {
          * @description One explicit, independently guarded action, never a management-path proof.
          */
         post: operations["connectivity_diagnostic_api_v1_network_interfaces__object_id__connectivity_diagnostics_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/network/traffic": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Network Traffic
+         * @description Stored network sweeps in insertion order within the last 512 saved sweeps, up to 1024 readings.
+         *
+         *     Byte counters are cumulative; unsafe integers are unknown. Only adjacent, matching
+         *     physical inventory samples are candidates for comparison. Boot continuity is unknown.
+         */
+        get: operations["network_traffic_api_v1_network_traffic_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -385,6 +728,26 @@ export interface paths {
          *     LocalPlane's own store. No interface is created, modified or brought up or down.
          */
         post: operations["refresh_network_observations_api_v1_network_observations_refresh_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/systemd/startup-audit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Startup Audit
+         * @description Review recorded service startup settings without contacting the agent.
+         */
+        get: operations["get_startup_audit_api_v1_systemd_startup_audit_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -574,6 +937,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/docker/containers/{object_id}/evidence": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Read Workload Evidence
+         * @description Revalidate one inventory selection. No polling, history or management authority.
+         */
+        post: operations["read_workload_evidence_api_v1_docker_containers__object_id__evidence_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/docker/containers/{object_id}/stats": {
         parameters: {
             query?: never;
@@ -685,6 +1068,28 @@ export interface paths {
         };
         /** List Sweeps */
         get: operations["list_sweeps_api_v1_observations_sweeps_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/observations/sweeps/compare": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Compare Container Sweeps
+         * @description Compare recorded Docker object IDs, not lifecycle events or current state.
+         *
+         *     Left and right follow the request, not time order. Counts precede truncation.
+         */
+        get: operations["compare_container_sweeps_api_v1_observations_sweeps_compare_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -981,26 +1386,62 @@ export interface paths {
          *
          *     The preview answers seven questions as precisely as current truth allows: what would
          *     change, why, how it would run, what evidence it rests on, what it risks, what would have
-         *     to be verified afterwards and what could be recovered. Where LocalPlane does not know,
-         *     it says `unknown` — most importantly about whether this interface carries the path the
-         *     operator is reaching it over, which nothing in the current observation model can prove
-         *     and which is therefore never guessed.
+         *     to be verified afterwards and what could be recovered. LocalPlane checks the accepted
+         *     connection against route and interface evidence. If it cannot establish whether an
+         *     interface carries this request, the relation stays `unknown`.
          *
          *     **A preview can exist while execution is blocked, and that is the useful case.** An
          *     interface Docker configures still gets a plan saying "MTU 1400 → 1500", with the
          *     ownership conflict listed as a blocker. Refusing to describe it would be less
          *     informative and no safer.
          *
-         *     Planning is refused, with nothing written, when there is no honest plan to make: the
-         *     object is not managed, its active intent does not control the field, nobody has
-         *     observed it recently enough, the current value cannot be read — or the runtime already
-         *     carries the intended value, which is a truthful no-op rather than a plan that would
-         *     change nothing.
-         *
-         *     The desired value is never taken from this request. It comes from the retained intent,
-         *     and an operator who wants a different one revises the intent first.
+         *     MTU reconciliation requires a managed interface, active intent controlling MTU
+         *     and a current readable value that differs from that intent. Revise intent first
+         *     to change the goal. Docker and systemd lifecycle actions instead name a verb and
+         *     target. Ethernet IPv4 profile plans use the separate `connectivity/profile/plan`
+         *     route, not this endpoint.
          */
         post: operations["create_run_api_v1_runs_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/history/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Run History
+         * @description Stored Runs, newest matches first. Risk is from the published preview, not a replan.
+         */
+        get: operations["run_history_api_v1_history_runs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/history/changes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Change History
+         * @description Stored Changes, newest matches first. A released hold does not rewrite the result.
+         */
+        get: operations["change_history_api_v1_history_changes_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1161,44 +1602,32 @@ export interface paths {
         put?: never;
         /**
          * Apply Run
-         * @description Execute this run's published plan. One of the two endpoints that can write.
+         * @description Execute this run's published plan using existing authority.
          *
-         *     The other is `POST /changes/{id}/recovery/retry`, which re-attempts the end state of a
-         *     change that could not be settled. Both dispatch through the same executors, and neither
-         *     takes a request body.
+         *     **No request body.** The published Run fixes the target and the MTU goal or
+         *     lifecycle action. Browser decisions have separate session-only routes. This
+         *     endpoint cannot apply a NetworkManager profile.
          *
-         *     **There is no request body, and that is the design.** Every authoritative value is
-         *     already named by the run: the object, the operation, the intent version, the field and
-         *     both ends of the change. There is no parameter here for an MTU, a desired value, an
-         *     interface, an object id, a command, an argv, an executable, a provider, a shell, a
-         *     patch or a field set — not because they are validated away, but because there is
-         *     nothing to name them to. An operator who wants a different value revises the intent and
-         *     plans a new run.
+         *     Apply takes a durable write lock, rechecks the published plan against current
+         *     evidence and consumes the required confirmation and any required self-impact
+         *     override. A stale plan needs a new Run. A Change records entry into the write
+         *     path before dispatch, not proof of a write.
          *
-         *     **Everything is re-proved for this request before anything is armed.** The object is
-         *     re-read, the published preview must itself say execution was available and this plan
-         *     eligible, its validity is re-derived under *this* request's management-path evidence,
-         *     and every execution gate — ownership, protection, capability, and that the target is
-         *     proven **not** to be the path this request arrived over — is checked again against
-         *     current truth. Nothing is silently replanned: the remedy for a stale run is a new run.
+         *     **MTU reconciliation.** An unguarded plan requires the target to be proven off
+         *     this request's management path. A guarded plan requires it to be proven on that
+         *     path. Unknown satisfies neither. Apply checkpoints the previous MTU before the
+         *     write and arms any required connection guard. Failed verification can trigger
+         *     restoration. A verified but guarded change still needs Keep over the changed
+         *     path. Guard expiry alone does not establish restoration.
          *
-         *     **A second concurrent apply against the same object and field is refused**, with a typed
-         *     conflict, by a durable lock in the database rather than a mutex in one process.
+         *     **Docker and systemd lifecycle.** These actions check the provider target and
+         *     operation-specific protection, not an interface's off-path relation. There is
+         *     no rollback checkpoint, automatic inverse or Keep. An uncertain dispatch or a
+         *     write whose result cannot be verified requires recovery, not an automatic retry.
          *
-         *     **The order after that is the safety argument.** The confirmation is consumed
-         *     atomically; a checkpoint holding the value to restore is written and committed *before*
-         *     anything else can be; only then does a Change come into existence; and only then is the
-         *     mutation dispatched. A checkpoint that cannot be written ends the run `failed` with no
-         *     Change, because nothing about the host could have moved.
-         *
-         *     **What comes back is what is known.** `change.mutation.outcome` is `not_written`,
-         *     `written` or `write_unknown`, and the third is never converted into either of the others
-         *     by reading the value back — that answers what the host holds now, which is a different
-         *     question from whether this write occurred. A `written` mutation is verified by a fresh
-         *     observation through the ordinary path before the run can succeed, and a verification
-         *     that cannot prove the intended value sends the run to restoration. A restoration that
-         *     cannot be proven ends in `recovery_required`, which is a truthful ending rather than an
-         *     error, and holds this object's write lock until somebody looks.
+         *     Inspect the Run and Change after a lost response. Fresh readback can verify
+         *     state but cannot turn `write_unknown` into proof of dispatch. A Change ending
+         *     in `recovery_required` retains its write lock until the hold is resolved.
          */
         post: operations["apply_run_api_v1_runs__run_id__apply_post"];
         delete?: never;
@@ -1218,32 +1647,25 @@ export interface paths {
         put?: never;
         /**
          * Keep Guarded Run
-         * @description Keep a guarded change, by proving over the changed object that you are still here.
+         * @description Keep a guarded MTU change over the changed interface.
          *
-         *     **The proof is this request.** A guarded change is one made to the object carrying the
-         *     operator's own management path, and nothing LocalPlane can read from the host settles
-         *     whether that path survived it — the value comes back perfectly over a link nobody can
-         *     talk to. What settles it is a request that *arrived*, whose own transport re-establishes
-         *     the management path by the same two-source rule the path is always proven by and
-         *     resolves it to the very object that was changed. That evidence travels over the path
-         *     under test, which is what makes it a proof.
+         *     NetworkManager profile decisions use `profile-keep` instead.
          *
-         *     So a request that cannot prove it can never keep the change — not because it is refused
-         *     a permission, but because the one thing it would have to establish is the one thing it
-         *     has failed to establish. It is refused with `guard_connection_not_proved` and the guard
-         *     goes on holding.
+         *     **The proof is this request.** LocalPlane assesses the incoming transport
+         *     against persisted evidence to establish whether this request arrived over
+         *     the changed interface. A new observation after the write is not required.
+         *     Without path proof, LocalPlane asks for status instead of releasing the guard.
+         *     If the guard is still holding, Keep fails with `guard_connection_not_proved`.
          *
          *     **This endpoint cannot write to the host**, and there is no parameter through which it
          *     could. The only body field is a statement of intent; it names no object, no value, no
          *     interface, no route, no command and no deadline. What it can do is *prevent* a write:
          *     releasing the guard is what stops the reversal that would otherwise happen.
          *
-         *     **Doing nothing is a decision, and it is the safe one.** If the window passes with no
-         *     such proof, the agent on the host dispatches the reversal on its own — without this
-         *     process, without this connection and without being asked again. Calling this afterwards
-         *     does not undo that; it collects what the guard did, reads the target back, and ends the
-         *     run truthfully: `rolled_back` where a reading proves the previous value is back,
-         *     `recovery_required` where nothing does.
+         *     Without Keep the agent attempts reversal independently. A late request can
+         *     still disarm a holding guard if it proves the path, or collect the outcome
+         *     if the guard already acted. Only readback can establish `rolled_back`.
+         *     Elapsed time alone proves neither reversal nor restored access.
          */
         post: operations["keep_guarded_run_api_v1_runs__run_id__guard_keep_post"];
         delete?: never;
@@ -1265,17 +1687,9 @@ export interface paths {
          * Cancel Run
          * @description Cancel a Run before the write boundary.
          *
-         *     The easy cancellation, and the only one that exists: nothing has been written, so
-         *     nothing has to be put back. **No Change is created** — LocalPlane's first invariant is that a
-         *     cancelled run carries no change record, and here there is not even a table one could
-         *     live in. The host is untouched, the retained intent is untouched, reconciliation and
-         *     findings are untouched, and the published preview remains inspectable as the history it
-         *     is.
-         *
-         *     This says nothing about cancelling an execution. Cancelling during an apply means the
-         *     effect of the interrupted step is unknown and the run goes to recovery; cancelling
-         *     during a rollback is not a rollback. Neither is designed here, and neither is
-         *     reachable — there is no state to interrupt.
+         *     Cancellation is available only in `preview` or `awaiting_confirmation` before
+         *     execution takes over. It preserves the published preview and creates no Change.
+         *     It cannot interrupt Apply, verification or rollback.
          */
         post: operations["cancel_run_api_v1_runs__run_id__cancel_post"];
         delete?: never;
@@ -1649,6 +2063,31 @@ export interface components {
             database: components["schemas"]["DatabaseStatus"];
         };
         /**
+         * BindCapacity
+         * @description Visible target record and pinned shared filesystem; no pathname or source proof.
+         */
+        BindCapacity: {
+            /** Destination */
+            destination: string;
+            /** Target Mount Id */
+            target_mount_id: number;
+            /** Target Read Only */
+            target_read_only: boolean;
+            /** Sample Mount Id */
+            sample_mount_id: number;
+            /** Sample Mountpoint */
+            sample_mountpoint: string;
+            /** Device */
+            device: string;
+            /**
+             * Filesystem
+             * @enum {string}
+             */
+            filesystem: "ext4" | "xfs";
+            bytes: components["schemas"]["StorageCounters"];
+            inodes: components["schemas"]["StorageCounters"] | null;
+        };
+        /**
          * Capabilities
          * @description The capability snapshot the agent reports in its hello.
          *
@@ -1705,6 +2144,131 @@ export interface components {
              */
             discovered_at: string;
         };
+        /** CapacityRequest */
+        CapacityRequest: {
+            /** Observation Id */
+            observation_id: string;
+            /**
+             * Section
+             * @constant
+             */
+            section: "capacity";
+            /** Mount Index */
+            mount_index: number;
+        };
+        /** CellularCapabilities */
+        CellularCapabilities: {
+            /** Modes */
+            modes: components["schemas"]["CellularMode"][] | null;
+            /**
+             * Modes Status
+             * @enum {string}
+             */
+            modes_status: "reported" | "unknown" | "denied" | "unsupported";
+            current_mode: components["schemas"]["CellularMode"] | null;
+            /**
+             * Current Mode Status
+             * @enum {string}
+             */
+            current_mode_status: "reported" | "unknown" | "denied" | "unsupported";
+            /** Ip Families */
+            ip_families: ("IPv4" | "IPv6" | "IPv4v6")[] | null;
+            /**
+             * Ip Families Status
+             * @enum {string}
+             */
+            ip_families_status: "reported" | "unknown" | "denied" | "unsupported";
+            /**
+             * Nm Auto
+             * @enum {string}
+             */
+            nm_auto: "available" | "unknown" | "unavailable" | "unmanaged" | "denied" | "conflict";
+        };
+        /** CellularMode */
+        CellularMode: {
+            /** Allowed */
+            allowed: number;
+            /** Preferred */
+            preferred: number;
+        };
+        /** CellularRadio */
+        CellularRadio: {
+            /** Model */
+            model: string | null;
+            /** Operator */
+            operator: string | null;
+            /** Enabled */
+            enabled: boolean | null;
+            /** Sim Object */
+            sim_object: boolean | null;
+            /** Lock */
+            lock: ("None required" | "Secondary lock" | "Unlock required") | null;
+            /** Registration */
+            registration: ("Idle" | "Registered · home" | "Searching" | "Denied" | "Registered · roaming" | "Home · SMS only" | "Roaming · SMS only" | "Emergency only" | "Home · CSFB not preferred" | "Roaming · CSFB not preferred") | null;
+            /** Technologies */
+            technologies: ("POTS" | "GSM" | "GSM compact" | "GPRS" | "EDGE" | "UMTS" | "HSDPA" | "HSUPA" | "HSPA" | "HSPA+" | "1xRTT" | "EVDO 0" | "EVDO A" | "EVDO B" | "LTE" | "5G NR" | "LTE Cat-M" | "NB-IoT")[] | null;
+            /** Quality */
+            quality: number | null;
+            /** Recent */
+            recent: boolean | null;
+            lte: components["schemas"]["LteSignal"] | null;
+            nr5g: components["schemas"]["NrSignal"] | null;
+            capabilities: components["schemas"]["CellularCapabilities"];
+            bearers: components["schemas"]["RadioBearers"] | null;
+        };
+        /** CgroupLimits */
+        CgroupLimits: {
+            /** Path */
+            path: string;
+            /** Cpu Quota Us */
+            cpu_quota_us: string | "max" | null;
+            /** Cpu Period Us */
+            cpu_period_us: string | null;
+            /** Memory High */
+            memory_high: string | "max" | null;
+            /** Memory Max */
+            memory_max: string | "max" | null;
+            /** Pids Max */
+            pids_max: string | "max" | null;
+        };
+        /**
+         * CgroupPressure
+         * @description Selected init's cgroup, not a census. Limits run leaf first, excluding root.
+         */
+        CgroupPressure: {
+            /** Controllers */
+            controllers: ("cpu" | "memory" | "io" | "pids")[] | null;
+            /** Limits */
+            limits: components["schemas"]["CgroupLimits"][];
+            /** Reached Visible Root */
+            reached_visible_root: boolean;
+            /** Cpu Usage Us */
+            cpu_usage_us: string | null;
+            /** Cpu Periods */
+            cpu_periods: string | null;
+            /** Cpu Throttled Periods */
+            cpu_throttled_periods: string | null;
+            /** Cpu Throttled Us */
+            cpu_throttled_us: string | null;
+            /** Memory Current */
+            memory_current: string | null;
+            /** Memory High Events */
+            memory_high_events: string | null;
+            /** Memory Max Events */
+            memory_max_events: string | null;
+            /** Oom Events */
+            oom_events: string | null;
+            /** Oom Kill Events */
+            oom_kill_events: string | null;
+            /** Pids Current */
+            pids_current: string | null;
+            /** Pids Max Events */
+            pids_max_events: string | null;
+            /** Stalls */
+            stalls: components["schemas"]["StallSample"][];
+            /** Gaps */
+            gaps: ("controllers" | "limits" | "ancestry" | "cpu.stat" | "memory.current" | "memory.events.local" | "pids.current" | "pids.events.local" | "cpu.pressure" | "memory.pressure" | "io.pressure")[];
+        };
         /**
          * Change
          * @description The durable record that LocalPlane entered a path on which a host write may occur.
@@ -1727,7 +2291,7 @@ export interface components {
             preview_id: string;
             /**
              * Checkpoint Id
-             * @description Null for an action: there is no previous value, so nothing to restore.
+             * @description MTU checkpoint ID. Null for lifecycle actions and profile transactions.
              */
             checkpoint_id: string | null;
             /** Host Id */
@@ -1740,7 +2304,7 @@ export interface components {
             operation: string;
             /**
              * Change Kind
-             * @description field | action. The discriminator, and the only honest way to read the two halves below: which of them carries anything is decided here, not by probing for nulls.
+             * @description field | action | profile. Use this discriminator rather than testing for null field or action values.
              */
             change_kind: string;
             /** Field */
@@ -1793,6 +2357,15 @@ export interface components {
             finished_at: string | null;
             /** Events */
             events: components["schemas"]["RunEventView"][];
+        };
+        /** ChangeHistory */
+        ChangeHistory: {
+            /** Host Id */
+            host_id: string;
+            /** Total Count */
+            total_count: number;
+            /** Changes */
+            changes: components["schemas"]["HistoricalChange"][];
         };
         /** ChangeList */
         ChangeList: {
@@ -1903,6 +2476,12 @@ export interface components {
              */
             available_actions: string[];
         };
+        /**
+         * ChangeResult
+         * @description How a Change ended. Four endings, and one of them is not an ending.
+         * @enum {string}
+         */
+        ChangeResult: "in_flight" | "succeeded" | "failed" | "rolled_back" | "recovery_required";
         /**
          * ChangeRollback
          * @description The restoration attempt, through the same privileged path, and its own read-back.
@@ -2026,6 +2605,111 @@ export interface components {
             evidence: components["schemas"]["ConnectivityEvidence"];
             value?: components["schemas"]["ConnectivityClientResolver"] | null;
         };
+        /** ClockConfig */
+        ClockConfig: {
+            /** Locale Conf */
+            locale_conf: string | null;
+            /** Default Locale */
+            default_locale: string | null;
+            /** Keymap */
+            keymap: string | null;
+            /** Layout */
+            layout: string | null;
+        };
+        /** ClockEvidence */
+        ClockEvidence: {
+            /** Host Utc */
+            host_utc: string;
+            /** Local */
+            local: string | null;
+            /** Zone */
+            zone: string | null;
+            config: components["schemas"]["ClockConfig"];
+            rtc: components["schemas"]["ClockRTC"];
+            sync: components["schemas"]["ClockSync"];
+        };
+        /** ClockRTC */
+        ClockRTC: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "read" | "not_exposed" | "denied" | "unavailable";
+            /** Reading */
+            reading: string | null;
+            /** Mode */
+            mode: ("UTC" | "LOCAL") | null;
+        };
+        /** ClockReport */
+        ClockReport: {
+            /** Observed At */
+            observed_at: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ok" | "partial" | "unavailable";
+            clock: components["schemas"]["ClockEvidence"] | null;
+        };
+        /** ClockSample */
+        ClockSample: {
+            /** Received At */
+            received_at: string;
+            /** Server Minus Host Ns */
+            server_minus_host_ns: number;
+            /** Stratum */
+            stratum: number;
+        };
+        /** ClockServerList */
+        ClockServerList: {
+            /**
+             * List
+             * @enum {string}
+             */
+            list: "SystemNTPServers" | "LinkNTPServers" | "RuntimeNTPServers" | "FallbackNTPServers";
+            /** Count */
+            count: number;
+            /** Matches Name */
+            matches_name: boolean | null;
+        };
+        /** ClockService */
+        ClockService: {
+            /**
+             * Unit
+             * @enum {string}
+             */
+            unit: "systemd-timesyncd" | "chronyd" | "chrony" | "ntpd" | "ntp" | "ntpsec";
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "active" | "inactive" | "failed" | "activating" | "deactivating" | "reloading" | "maintenance" | "refreshing";
+        };
+        /** ClockSync */
+        ClockSync: {
+            /** Can Ntp */
+            can_ntp: boolean | null;
+            /** Ntp */
+            ntp: boolean | null;
+            /** Synchronized */
+            synchronized: boolean | null;
+            /** Kernel */
+            kernel: ("ok" | "insert" | "delete" | "leap" | "wait" | "error") | null;
+            /** Services */
+            services: components["schemas"]["ClockService"][];
+            /** Timesyncd Lists */
+            timesyncd_lists: components["schemas"]["ClockServerList"][];
+            /** Server Named */
+            server_named: boolean | null;
+            /** Timed Out */
+            timed_out: boolean;
+            /**
+             * Sample Status
+             * @enum {string}
+             */
+            sample_status: "usable" | "unavailable" | "server_alarm" | "stratum_zero" | "ignored" | "invalid";
+            sample: components["schemas"]["ClockSample"] | null;
+        };
         /**
          * ConfirmRunRequest
          * @description Satisfy the confirmation a published plan requires.
@@ -2072,6 +2756,10 @@ export interface components {
         ConnectivityApplied: {
             /** Provider */
             provider: string;
+            /** Uuid */
+            uuid?: string | null;
+            /** Bound Interface */
+            bound_interface?: string | null;
             /** Version */
             version?: string | null;
             /** Addresses */
@@ -2140,6 +2828,20 @@ export interface components {
              * @enum {string}
              */
             family: "ipv4" | "ipv6";
+            /** Addresses Reported */
+            addresses_reported?: boolean | null;
+            /** Routes Reported */
+            routes_reported?: boolean | null;
+            /** Simple Addresses */
+            simple_addresses?: boolean | null;
+            /** Simple Routes */
+            simple_routes?: boolean | null;
+            /** Simple Dns */
+            simple_dns?: boolean | null;
+            /** Dns Search */
+            dns_search?: string[] | null;
+            /** Never Default */
+            never_default?: boolean | null;
             /** Method */
             method?: string | null;
             /** Ignore Auto Dns */
@@ -2201,6 +2903,12 @@ export interface components {
         ConnectivityProfile: {
             /** Provider */
             provider: string;
+            /** Daemon Owner */
+            daemon_owner?: string | null;
+            /** Settings Identity */
+            settings_identity?: string | null;
+            /** Bound Interface */
+            bound_interface?: string | null;
             /** Uuid */
             uuid?: string | null;
             /** Name */
@@ -2331,6 +3039,9 @@ export interface components {
         ConnectivitySnapshot: {
             /** Object Id */
             object_id: string;
+            profile_editor?: components["schemas"]["ProfileEditor"] | null;
+            /** Profile Blocker */
+            profile_blocker?: string | null;
             profile: components["schemas"]["ProfileSection"];
             applied: components["schemas"]["AppliedSection"];
             kernel: components["schemas"]["KernelSection"];
@@ -2666,6 +3377,8 @@ export interface components {
              * @description Usage with reclaimable page cache subtracted, as `docker stats` reports.
              */
             memory_usage_bytes: number | null;
+            /** Memory Cache Field */
+            memory_cache_field?: ("total_inactive_file" | "inactive_file" | "cache") | null;
             /** Memory Usage Raw Bytes */
             memory_usage_raw_bytes: number | null;
             /** Memory Limit Bytes */
@@ -2686,6 +3399,30 @@ export interface components {
             pids_limit: number | null;
             /** Gaps */
             gaps: string[];
+        };
+        /** ContainerSweepComparison */
+        ContainerSweepComparison: {
+            /**
+             * Coverage
+             * @constant
+             */
+            coverage: "observed_ids_only";
+            /** Left Sweep Id */
+            left_sweep_id: string;
+            /** Right Sweep Id */
+            right_sweep_id: string;
+            /** Left Only */
+            left_only: string[];
+            /** Right Only */
+            right_only: string[];
+            /** Left Only Count */
+            left_only_count: number;
+            /** Right Only Count */
+            right_only_count: number;
+            /** Shared Count */
+            shared_count: number;
+            /** Truncated */
+            truncated: boolean;
         };
         /**
          * CreateRunRequest
@@ -2709,6 +3446,20 @@ export interface components {
              * @description Migration versions applied to this store.
              */
             schema_versions: number[];
+        };
+        /** Decision */
+        Decision: {
+            /**
+             * Accept Outcomes
+             * @constant
+             */
+            accept_outcomes: true;
+            /** Preview Id */
+            preview_id: string;
+            /** Expected Preview Digest */
+            expected_preview_digest: string;
+            /** Review Token */
+            review_token: string;
         };
         /** DnsRequest */
         DnsRequest: {
@@ -3098,6 +3849,58 @@ export interface components {
          * @enum {string}
          */
         HealthState: "healthy" | "degraded" | "failed" | "inactive" | "unknown";
+        /** HistoricalChange */
+        HistoricalChange: {
+            /** Object Id */
+            object_id: string;
+            /** Object Name */
+            object_name: string;
+            /** Operation */
+            operation: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Risk Tier */
+            risk_tier: ("low" | "medium" | "high") | null;
+            /** Change Id */
+            change_id: string;
+            /** Run Id */
+            run_id: string | null;
+            /** Result */
+            result: string;
+            /** Mutation Outcome */
+            mutation_outcome: string | null;
+            /** Verification Outcome */
+            verification_outcome: string;
+            /** Recovery State */
+            recovery_state: string;
+        };
+        /** HistoricalRun */
+        HistoricalRun: {
+            /** Object Id */
+            object_id: string;
+            /** Object Name */
+            object_name: string;
+            /** Operation */
+            operation: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Risk Tier */
+            risk_tier: ("low" | "medium" | "high") | null;
+            /** Run Id */
+            run_id: string;
+            /** Change Id */
+            change_id: string | null;
+            /** State */
+            state: string;
+            /** Host Effect */
+            host_effect: string;
+        };
         /** Host */
         Host: {
             /** Host Id */
@@ -3149,6 +3952,24 @@ export interface components {
             /** Age Seconds */
             age_seconds: number | null;
         };
+        /** IPv4Settings */
+        IPv4Settings: {
+            /**
+             * Method
+             * @enum {string}
+             */
+            method: "auto" | "manual";
+            /** Address */
+            address: string | null;
+            /** Gateway */
+            gateway: string | null;
+            /** Metric */
+            metric: number;
+            /** Manual Dns */
+            manual_dns: boolean;
+            /** Dns */
+            dns: string[];
+        };
         /** Identity */
         Identity: {
             /** Basis */
@@ -3157,6 +3978,45 @@ export interface components {
             value: string;
             /** Confidence */
             confidence: string;
+        };
+        /** InitIdentity */
+        InitIdentity: {
+            /** Boot Id */
+            boot_id: string;
+            /** Engine Id */
+            engine_id: string;
+            /** Engine Pid */
+            engine_pid: number;
+            /** Engine Service */
+            engine_service: string;
+            /** Engine Invocation */
+            engine_invocation: string;
+            /** Pid */
+            pid: number;
+            /** Started At */
+            started_at: string;
+            /** Start Ticks */
+            start_ticks: string;
+            /** Pid Namespace */
+            pid_namespace: string;
+            /** Mount Namespace */
+            mount_namespace: string;
+            /** Cgroup Namespace */
+            cgroup_namespace: string;
+            /** Observer Pid Namespace */
+            observer_pid_namespace: string;
+            /** Observer Cgroup Namespace */
+            observer_cgroup_namespace: string;
+            /** Observer Mount Namespace */
+            observer_mount_namespace: string;
+            /** Cgroup Path */
+            cgroup_path: string;
+            /** Cgroup Mount Id */
+            cgroup_mount_id: number;
+            /** Cgroup Root Inode */
+            cgroup_root_inode: string;
+            /** Cgroup Inode */
+            cgroup_inode: string;
         };
         /** InstallationAgent */
         InstallationAgent: {
@@ -3633,6 +4493,22 @@ export interface components {
             /** Controlled Fields */
             controlled_fields: string[];
         };
+        /** Keep */
+        Keep: {
+            /**
+             * Accept Outcomes
+             * @constant
+             */
+            accept_outcomes: true;
+            /** Preview Id */
+            preview_id: string;
+            /** Expected Preview Digest */
+            expected_preview_digest: string;
+            /** Review Token */
+            review_token: string;
+            /** Change Id */
+            change_id: string;
+        };
         /**
          * KeepGuardedRunRequest
          * @description Keep a guarded change. One field, and it names nothing.
@@ -3649,10 +4525,100 @@ export interface components {
              */
             acknowledge: boolean;
         };
+        /** KernelFacts */
+        KernelFacts: {
+            /** Release */
+            release: string | null;
+            /** Build */
+            build: string | null;
+            /** Boot Flags */
+            boot_flags: ("ro" | "rw" | "quiet" | "debug" | "nosmp" | "noapic" | "nomodeset" | "rootwait")[] | null;
+            modules: components["schemas"]["KernelModules"] | null;
+            /** Entropy Bits */
+            entropy_bits: number | null;
+            /** Taint */
+            taint: number | null;
+            /**
+             * Reboot Marker
+             * @enum {string}
+             */
+            reboot_marker: "present" | "not_seen" | "unknown";
+        };
+        /** KernelModules */
+        KernelModules: {
+            /** Count */
+            count: number;
+            /** Selected */
+            selected: ("overlay" | "bridge" | "br_netfilter" | "nf_tables" | "wireguard" | "kvm" | "xfs")[];
+        };
+        /** KernelOrigin */
+        KernelOrigin: {
+            /** Path */
+            path: string;
+            /** Line */
+            line: number;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "exact" | "optional" | "invalid" | "pattern" | "exclusion";
+            /** Value */
+            value: string | null;
+        };
+        /** KernelParameter */
+        KernelParameter: {
+            /**
+             * Key
+             * @enum {string}
+             */
+            key: "net.ipv4.ip_forward" | "net.ipv6.conf.all.forwarding" | "net.ipv4.conf.all.rp_filter" | "net.core.rmem_max" | "net.core.somaxconn" | "vm.swappiness" | "vm.overcommit_memory" | "fs.inotify.max_user_watches" | "fs.file-max" | "kernel.dmesg_restrict" | "kernel.kptr_restrict";
+            /** Live */
+            live: string | null;
+            /** Origins */
+            origins: components["schemas"]["KernelOrigin"][];
+            /**
+             * Comparison
+             * @enum {string}
+             */
+            comparison: "match" | "different" | "missing" | "ambiguous" | "runtime" | "generated" | "changed" | "incomplete";
+        };
+        /**
+         * KernelReport
+         * @description Agent snapshot vs systemd sysctl.d file order; actual loader and writers unknown.
+         */
+        KernelReport: {
+            /** Observed At */
+            observed_at: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "complete" | "partial" | "unavailable";
+            kernel: components["schemas"]["KernelFacts"];
+            /**
+             * Coverage
+             * @enum {string}
+             */
+            coverage: "complete" | "incomplete" | "changed";
+            /** Sources */
+            sources: components["schemas"]["KernelSource"][];
+            /** Rows */
+            rows: components["schemas"]["KernelParameter"][];
+        };
         /** KernelSection */
         KernelSection: {
             evidence: components["schemas"]["ConnectivityEvidence"];
             value?: components["schemas"]["ConnectivityKernel"] | null;
+        };
+        /** KernelSource */
+        KernelSource: {
+            /** Path */
+            path: string;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "dropin" | "linked" | "legacy" | "masked" | "shadowed" | "unreadable" | "limit";
         };
         /** Link */
         Link: {
@@ -3695,6 +4661,17 @@ export interface components {
             master: string | null;
             /** Carrier Changes */
             carrier_changes: number | null;
+        };
+        /** LteSignal */
+        LteSignal: {
+            /** Rsrp */
+            rsrp?: number | null;
+            /** Rsrq */
+            rsrq?: number | null;
+            /** Snr */
+            snr?: number | null;
+            /** Rssi */
+            rssi?: number | null;
         };
         /** Management */
         Management: {
@@ -3861,6 +4838,58 @@ export interface components {
              */
             occurred_at: string;
         };
+        /**
+         * MutationOutcome
+         * @description What became of one dispatched mutation. Three truths, never interchangeable.
+         * @enum {string}
+         */
+        MutationOutcome: "not_written" | "written" | "write_unknown";
+        /** Neighbour */
+        Neighbour: {
+            /** Address */
+            address: string;
+            /** Link Address */
+            link_address: string | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "NONE" | "INCOMPLETE" | "REACHABLE" | "STALE" | "DELAY" | "PROBE" | "FAILED" | "NOARP" | "PERMANENT" | "UNKNOWN";
+            /** Used */
+            used: number | null;
+            /** Confirmed */
+            confirmed: number | null;
+            /** Updated */
+            updated: number | null;
+        };
+        /** NeighbourObservation */
+        NeighbourObservation: {
+            /** Host Id */
+            host_id: string;
+            /** Object Id */
+            object_id: string;
+            /** Observation Id */
+            observation_id: string;
+            /** Device */
+            device: string;
+            /**
+             * Read At
+             * Format: date-time
+             */
+            read_at: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "observed" | "busy" | "conflict" | "denied" | "unsupported" | "unavailable" | "stale";
+            /** Rows */
+            rows: components["schemas"]["Neighbour"][] | null;
+        };
+        /** NeighbourRequest */
+        NeighbourRequest: {
+            /** Observation Id */
+            observation_id: string;
+        };
         /** NetworkInterface */
         NetworkInterface: {
             /** Object Id */
@@ -3921,6 +4950,15 @@ export interface components {
             count: number;
             /** Interfaces */
             interfaces: components["schemas"]["NetworkInterface"][];
+        };
+        /** NrSignal */
+        NrSignal: {
+            /** Rsrp */
+            rsrp?: number | null;
+            /** Rsrq */
+            rsrq?: number | null;
+            /** Snr */
+            snr?: number | null;
         };
         /**
          * ObjectProtection
@@ -4037,6 +5075,125 @@ export interface components {
             provider: string;
             /** Provider Version */
             provider_version: string;
+        };
+        /** OperatorAdoptRequest */
+        OperatorAdoptRequest: {
+            /**
+             * Accept Outcomes
+             * @constant
+             */
+            accept_outcomes: true;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "adopt";
+            /** Observation Id */
+            observation_id: string;
+            /** Expected Next Version */
+            expected_next_version: number;
+        };
+        /** OperatorAdoptRuntimeRequest */
+        OperatorAdoptRuntimeRequest: {
+            /**
+             * Accept Outcomes
+             * @constant
+             */
+            accept_outcomes: true;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "adopt_runtime";
+            /** Observation Id */
+            observation_id: string;
+            /** Expected Intent Id */
+            expected_intent_id: string;
+            /** Expected Version */
+            expected_version: number;
+        };
+        /**
+         * OperatorApplyRequest
+         * @description Accept the outcomes of this exact published preview and request one apply.
+         */
+        OperatorApplyRequest: {
+            /**
+             * Accept Outcomes
+             * @constant
+             */
+            accept_outcomes: true;
+            /** Preview Id */
+            preview_id: string;
+            /** Expected Preview Digest */
+            expected_preview_digest: string;
+        };
+        /** OperatorReleaseIntentRequest */
+        OperatorReleaseIntentRequest: {
+            /**
+             * Accept Outcomes
+             * @constant
+             */
+            accept_outcomes: true;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "release";
+            /** Expected Intent Id */
+            expected_intent_id: string;
+            /** Expected Version */
+            expected_version: number;
+        };
+        /**
+         * OperatorReleaseRequest
+         * @description Release only this hold. No restoration or successful outcome is implied.
+         */
+        OperatorReleaseRequest: {
+            /**
+             * Accept Outcomes
+             * @constant
+             */
+            accept_outcomes: true;
+            /** Expected Recovery Reason */
+            expected_recovery_reason: string;
+            /** Note */
+            note?: string | null;
+        };
+        /**
+         * OperatorRetryRequest
+         * @description Accept a fresh check and possible write toward the original desired state.
+         */
+        OperatorRetryRequest: {
+            /**
+             * Accept Outcomes
+             * @constant
+             */
+            accept_outcomes: true;
+            /** Expected Recovery Reason */
+            expected_recovery_reason: string;
+        };
+        /** OperatorReviseRequest */
+        OperatorReviseRequest: {
+            /**
+             * Accept Outcomes
+             * @constant
+             */
+            accept_outcomes: true;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "revise";
+            /** Observation Id */
+            observation_id: string;
+            /** Expected Intent Id */
+            expected_intent_id: string;
+            /** Expected Version */
+            expected_version: number;
+            /** Fields */
+            fields: {
+                [key: string]: boolean | number;
+            };
         };
         /**
          * Owner
@@ -4200,6 +5357,68 @@ export interface components {
             /** Sweep */
             sweep: string | null;
         };
+        /** PackageReport */
+        PackageReport: {
+            /** Observed At */
+            observed_at: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "partial" | "unavailable";
+            /** Issues */
+            issues: ("status" | "status_records" | "indexes" | "index_records" | "index_format" | "input_limit" | "index_corrupt" | "lz4_unavailable")[];
+            /**
+             * Advisories
+             * @constant
+             */
+            advisories: "unknown";
+            /** Index Count */
+            index_count: number;
+            /** Oldest Index Age Seconds */
+            oldest_index_age_seconds: number | null;
+            /** Unattended Interval Days */
+            unattended_interval_days: number | null;
+            /** Upgrade Stamp */
+            upgrade_stamp: string | null;
+            /**
+             * Reboot Marker
+             * @enum {string}
+             */
+            reboot_marker: "present" | "not_seen" | "unknown";
+            /** Installed Count */
+            installed_count: number;
+            /** Held Count */
+            held_count: number;
+            /** Compared Count */
+            compared_count: number;
+            /** Available Count */
+            available_count: number;
+            /** Truncated */
+            truncated: boolean;
+            /** Rows */
+            rows: components["schemas"]["PackageRow"][];
+        };
+        /** PackageRow */
+        PackageRow: {
+            /** Name */
+            name: string;
+            /** Architecture */
+            architecture: string;
+            /** Installed */
+            installed: string;
+            /** Held */
+            held: boolean;
+            /** Candidate */
+            candidate: string | null;
+            /** Origin */
+            origin: string | null;
+            /**
+             * Comparison
+             * @enum {string}
+             */
+            comparison: "newer" | "same" | "older" | "unknown";
+        };
         /** PlanAuthorization */
         PlanAuthorization: {
             /**
@@ -4310,7 +5529,7 @@ export interface components {
             availability: string;
             /**
              * Eligibility
-             * @description eligible | guarded | blocked. `guarded` means ordinary execution is blocked and the connection-guarded path is the only write path that exists for this plan — which happens for exactly one situation: a target *proven* to carry the management path this request arrived over. A target whose relation cannot be established is `blocked` and stays there.
+             * @description eligible | guarded | self_impact_override_required | profile_checkpoint | blocked. These describe the published plan, not permission to dispatch. Guarded MTU requires a proven on-path target. A profile uses a separate device checkpoint. An explicit browser decision can accept specific risks that block ordinary Apply.
              */
             eligibility: string;
             /**
@@ -4325,7 +5544,7 @@ export interface components {
             provider: string | null;
             /**
              * Required Capability
-             * @description The agent capability an execution would need. Deliberately not in the protocol's capability list — that describes what the agent can do.
+             * @description The capability required for this operation. A capability declaration does not grant authority or imply that the agent performs the write.
              */
             required_capability: string;
             /**
@@ -4340,12 +5559,9 @@ export interface components {
          * PlanGuard
          * @description What a connection guard would be for this plan. Nothing here is armed.
          *
-         *     A connection guard is a **reversal held on the host with a deadline**, dispatched with
-         *     no further request from anybody if nothing proves within the window that this console
-         *     can still be reached over the object being changed. It is what makes a change to that
-         *     object survivable rather than merely refused: the outage a mistake can cause is bounded
-         *     by the window, and the bound is enforced by a component that does not depend on this
-         *     connection, on this request, or on the process serving it.
+         *     For guarded MTU the agent attempts reversal independently unless Keep disarms
+         *     the guard. The deadline does not bound an outage or guarantee restoration.
+         *     NetworkManager profile changes use a separate device checkpoint.
          *
          *     ``armed`` is ``false`` on every published plan and the store will not accept anything
          *     else — the same rule ``recovery.armed`` follows, for the same reason.
@@ -4358,7 +5574,7 @@ export interface components {
             availability: string;
             /**
              * Reason
-             * @description The typed code. `guarded_execution_available`, or why not: `guard_not_required` (the target is not the management path, so the ordinary path is open and a guard would be a mechanism against no hazard), `operation_has_no_unattended_reversal`, `management_path_unproven`, `guard_capability_undeclared`.
+             * @description The typed code. `guarded_execution_available`, or why not: `guard_not_required` (other execution gates still apply), `operation_has_no_unattended_reversal`, `management_path_unproven`, `guard_capability_undeclared`.
              */
             reason: string;
             /**
@@ -4636,11 +5852,11 @@ export interface components {
          *     A plan carrying this section is exactly as protected as it would be without one; what
          *     it adds is *which* hazard inside that verdict is LocalPlane itself.
          *
-         *     **`override_eligible` is not permission and grants nothing.** No authority exists in
-         *     this build — no grant, no endpoint, no execution path reads it. It says only whether
-         *     this exact hazard is the shape a narrowly typed operator authority could later be
-         *     issued against, published now so that what such an authority would name is a document
-         *     you can already read.
+         *     **`override_eligible` is not permission.** If the published plan requires a
+         *     self-impact override, ordinary Apply needs both confirmation and a separate
+         *     single-use grant from `POST /api/v1/runs/{run_id}/self-impact-override`.
+         *     Interactive Apply can cover both purposes in one decision on that preview.
+         *     Neither path turns a protected or unknown assessment into a clear one.
          */
         PlanSelfImpact: {
             /**
@@ -4660,7 +5876,7 @@ export interface components {
             outage: string;
             /**
              * Override Eligible
-             * @description Whether this hazard is the one shape a future typed authority could cover. Not permission, and nothing in this build acts on it.
+             * @description Whether this specific backend interruption hazard qualifies for an override. Check plan eligibility and actual grants separately.
              */
             override_eligible: boolean;
             /**
@@ -4798,7 +6014,7 @@ export interface components {
         };
         /**
          * PlannedChange
-         * @description WHAT would change, in one of two shapes.
+         * @description What would change, in one of three shapes.
          *
          *     ``kind`` says which, and it is the field to read first. A **field** change moves one
          *     controlled value to another and fills `field` / `value_type` / `current` / `desired`. An
@@ -4806,8 +6022,9 @@ export interface components {
          *     `observed_state` / `expected_state`; it has no desired *value*, because there is no
          *     retained value for it to reconcile towards.
          *
-         *     The unused half is null rather than absent, so the shape of the document does not change
-         *     between operations — but nothing outside the half `kind` names carries any meaning.
+         *     A **profile** describes a NetworkManager Ethernet DHCP-to-static IPv4 transaction.
+         *     The field and action values are null. Read `profile-status` for the requested
+         *     settings and checkpoint window.
          */
         PlannedChange: {
             /** Object Id */
@@ -4816,7 +6033,7 @@ export interface components {
             object_name: string;
             /**
              * Kind
-             * @description field | action
+             * @description field | action | profile
              */
             kind: string;
             /**
@@ -4856,9 +6073,224 @@ export interface components {
             expected_state?: string | null;
             /**
              * Expected After
-             * @description What the host would read back if this were applied and verified. A distinct question from `desired` — a provider that normalised a value would answer it differently — and equal to it for the operations this build has.
+             * @description The expected field value, lifecycle state or profile outcome. For a profile, both saved and applied settings must match. This is a goal, not a result.
              */
             expected_after: boolean | number | string;
+        };
+        /** PressureRequest */
+        PressureRequest: {
+            /** Observation Id */
+            observation_id: string;
+            /**
+             * Section
+             * @constant
+             */
+            section: "pressure";
+        };
+        /** ProfileDraft */
+        ProfileDraft: {
+            /** Digest */
+            digest: string;
+            /**
+             * Family
+             * @enum {string}
+             */
+            family: "ipv4" | "ipv6";
+            changes: components["schemas"]["ProfileFields"];
+        };
+        /** ProfileEditor */
+        ProfileEditor: {
+            /** Digest */
+            digest: string;
+            /** Observation Id */
+            observation_id: string;
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /** Families */
+            families: components["schemas"]["ProfileFamily"][];
+        };
+        /** ProfileFamily */
+        ProfileFamily: {
+            /**
+             * Family
+             * @enum {string}
+             */
+            family: "ipv4" | "ipv6";
+            saved: components["schemas"]["ProfileFields"];
+            /** Addresses Editable */
+            addresses_editable: boolean;
+            /** Routes Editable */
+            routes_editable: boolean;
+            /** Dns Editable */
+            dns_editable: boolean;
+            /** Never Default */
+            never_default: boolean | null;
+        };
+        /**
+         * ProfileFields
+         * @description Null in evidence means unknown; in a draft it means leave unchanged.
+         */
+        ProfileFields: {
+            /** Method */
+            method?: ("manual" | "auto" | "dhcp") | null;
+            /** Addresses */
+            addresses?: string[] | null;
+            /**
+             * Gateway
+             * @description Empty string explicitly removes a configured gateway.
+             */
+            gateway?: string | null;
+            /** Ignore Auto Dns */
+            ignore_auto_dns?: boolean | null;
+            /** Dns Servers */
+            dns_servers?: string[] | null;
+            /** Route Metric */
+            route_metric?: number | null;
+            /** Routes */
+            routes?: components["schemas"]["ProfileRoute"][] | null;
+        };
+        /** ProfileInspectRequest */
+        ProfileInspectRequest: {
+            /** Expected Recovery Reason */
+            expected_recovery_reason: string;
+        };
+        /**
+         * ProfileInspection
+         * @description Configured IPv4 only. Versions are decimal strings, not JS numbers.
+         */
+        ProfileInspection: {
+            /** Change Id */
+            change_id: string;
+            /** Run Id */
+            run_id: string;
+            /** Preview Id */
+            preview_id: string;
+            /** Host Id */
+            host_id: string;
+            /** Object Id */
+            object_id: string;
+            /** Interface */
+            interface: string;
+            /** Profile Uuid */
+            profile_uuid: string;
+            /** Reason */
+            reason: string;
+            /** Revision */
+            revision: number;
+            prior: components["schemas"]["IPv4Settings"];
+            requested: components["schemas"]["IPv4Settings"];
+            /**
+             * Prior At
+             * Format: date-time
+             */
+            prior_at: string;
+            /** Prior Saved Version */
+            prior_saved_version: string;
+            /** Prior Applied Version */
+            prior_applied_version: string;
+            /** Prior Active */
+            prior_active: string;
+            /**
+             * Checkpoint Expires At
+             * Format: date-time
+             */
+            checkpoint_expires_at: string;
+            saved: components["schemas"]["IPv4Settings"] | null;
+            applied: components["schemas"]["IPv4Settings"] | null;
+            /** Saved Version */
+            saved_version: string | null;
+            /** Applied Version */
+            applied_version: string | null;
+            /** Active */
+            active: string | null;
+            /** Observed At */
+            observed_at: string | null;
+            /**
+             * Checkpoint
+             * @enum {string}
+             */
+            checkpoint: "present" | "absent" | "unknown";
+            /**
+             * Classification
+             * @enum {string}
+             */
+            classification: "restored" | "requested" | "diverged" | "unverified";
+            /** Writer Stopped */
+            writer_stopped: boolean;
+            /** Blockers */
+            blockers: string[];
+            /**
+             * Live Route
+             * @default unmeasured
+             * @constant
+             */
+            live_route: "unmeasured";
+            /**
+             * Dns Answer
+             * @default unmeasured
+             * @constant
+             */
+            dns_answer: "unmeasured";
+            /**
+             * Access
+             * @default unmeasured
+             * @constant
+             */
+            access: "unmeasured";
+            /** Review Token */
+            review_token?: string | null;
+            /** Review Expires At */
+            review_expires_at?: string | null;
+        };
+        /** ProfilePlan */
+        ProfilePlan: {
+            /** Digest */
+            digest: string;
+            /**
+             * Family
+             * @enum {string}
+             */
+            family: "ipv4" | "ipv6";
+            before: components["schemas"]["ProfileFields"];
+            after: components["schemas"]["ProfileFields"];
+            /** Changed */
+            changed: ("method" | "addresses" | "gateway" | "ignore_auto_dns" | "dns_servers" | "route_metric" | "routes")[];
+            /** Impacts */
+            impacts: string[];
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /**
+             * Execution
+             * @constant
+             */
+            execution: "unavailable";
+        };
+        /** ProfileReleaseRequest */
+        ProfileReleaseRequest: {
+            /**
+             * Accept Outcomes
+             * @constant
+             */
+            accept_outcomes: true;
+            /** Expected Recovery Reason */
+            expected_recovery_reason: string;
+            /** Review Token */
+            review_token: string;
+        };
+        /** ProfileRoute */
+        ProfileRoute: {
+            /** Destination */
+            destination: string;
+            /** Gateway */
+            gateway?: string | null;
+            /** Metric */
+            metric?: number | null;
         };
         /** ProfileSection */
         ProfileSection: {
@@ -4978,6 +6410,89 @@ export interface components {
              * @description Whether this owner is a system LocalPlane would be competing with.
              */
             external: boolean;
+        };
+        /** RadioBearer */
+        RadioBearer: {
+            /** Connected */
+            connected: boolean | null;
+            /** Suspended */
+            suspended: boolean | null;
+            /** Multiplexed */
+            multiplexed: boolean | null;
+        };
+        /** RadioBearers */
+        RadioBearers: {
+            /** Matching */
+            matching: components["schemas"]["RadioBearer"][];
+            /** Other */
+            other: number;
+            /** Unbound */
+            unbound: number;
+            /** Unbound Disconnected */
+            unbound_disconnected: number;
+            /** Unknown Interface */
+            unknown_interface: number;
+        };
+        /** RadioDefaultRoute */
+        RadioDefaultRoute: {
+            /**
+             * Family
+             * @enum {string}
+             */
+            family: "IPv4" | "IPv6";
+            /** Gateway */
+            gateway: string | null;
+            /** Table */
+            table: string | null;
+            /** Metric */
+            metric: number | null;
+        };
+        /** RadioNetwork */
+        RadioNetwork: {
+            /** Ipv4 */
+            ipv4?: number | null;
+            /** Ipv6 */
+            ipv6?: number | null;
+            /** Defaults4 */
+            defaults4?: number | null;
+            /** Defaults6 */
+            defaults6?: number | null;
+            /** Addresses */
+            addresses?: string[] | null;
+            /** Default Routes */
+            default_routes?: components["schemas"]["RadioDefaultRoute"][] | null;
+        };
+        /** RadioObservation */
+        RadioObservation: {
+            cellular?: components["schemas"]["CellularRadio"] | null;
+            wifi?: components["schemas"]["WifiRadio"] | null;
+            network?: components["schemas"]["RadioNetwork"] | null;
+            /**
+             * Access Denied
+             * @default false
+             */
+            access_denied: boolean;
+            /** Object Id */
+            object_id: string;
+            /** Observation Id */
+            observation_id: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "observed" | "partial" | "absent" | "denied" | "unavailable" | "busy" | "conflict" | "stale" | "unsupported";
+            /**
+             * Read At
+             * Format: date-time
+             */
+            read_at: string;
+            /** Valid For Seconds */
+            valid_for_seconds: number;
+        };
+        /** RadioRequest */
+        RadioRequest: {
+            /** Observation Id */
+            observation_id: string;
         };
         /**
          * ReconcileMtuOperation
@@ -5102,7 +6617,7 @@ export interface components {
             confirmation_id: string | null;
             /**
              * Operator Statement
-             * @description What a person typed to release the hold deliberately. Resolutions only.
+             * @description A typed release statement, if supplied. Null for an operator decision without re-entry.
              */
             operator_statement: string | null;
             /** Note */
@@ -5164,7 +6679,10 @@ export interface components {
              */
             expected_recovery_reason?: string | null;
         };
-        /** RecoveryConfirmationRequirement */
+        /**
+         * RecoveryConfirmationRequirement
+         * @description The published requirement for the separate legacy grant, not proof of what was given.
+         */
         RecoveryConfirmationRequirement: {
             /** Method */
             method: string;
@@ -5398,12 +6916,9 @@ export interface components {
          * Run
          * @description A Run, and the plan it published.
          *
-         *     **A Run is still not a Change.** A Run is somebody asking what it would take to
-         *     reconcile an object and whether doing so would be safe; a Change is the record that
-         *     LocalPlane entered the path on which a host write may occur. They remain separate rows
-         *     with separate meanings: planning creates a Run, and only applying creates a Change —
-         *     not a preview, not a confirmation and not an armed checkpoint, because none of those
-         *     can have moved anything about the host.
+         *     **A Run is not a Change.** Planning creates a Run. Apply creates a Change
+         *     only when it enters the path where the planned write may occur. An uncertain
+         *     device checkpoint can leave a lock before a Change exists.
          */
         Run: {
             /** Run Id */
@@ -5421,7 +6936,7 @@ export interface components {
             operation: string;
             /**
              * State
-             * @description preview | awaiting_confirmation | arming | applying | verifying | guarded | succeeded | failed | rolling_back | rollback_verifying | rolled_back | recovery_required | cancelled. Thirteen of the run lifecycle's fourteen states, and the store's CHECK accepts exactly these thirteen. `draft` is unreachable because creating a run is planning one. `guarded` means the change was written and verified against the object carrying this operator's own connection and a host-side guard is holding a reversal: the one thing still outstanding is whether the operator can still reach LocalPlane, which only their next request can answer.
+             * @description preview | awaiting_confirmation | arming | applying | verifying | guarded | succeeded | failed | rolling_back | rollback_verifying | rolled_back | recovery_required | cancelled. Thirteen of the run lifecycle's fourteen states, and the store's CHECK accepts exactly these thirteen. `draft` is unreachable because creating a run is planning one. `guarded` means a verified write still needs settlement. Use the operation's Keep route to prove the current path; the stored state alone does not prove a guard is still holding.
              */
             state: string;
             /**
@@ -5445,16 +6960,16 @@ export interface components {
             host_effect: string;
             /**
              * Change Created
-             * @description Whether this run crossed the write boundary. Planning, confirming and arming all happen without a Change, because none of them can have moved anything.
+             * @description Whether this run crossed the write boundary. Planning, confirming and arming precede the Change. This does not establish whether the write succeeded.
              */
             change_created: boolean;
             /** Change Id */
             change_id: string | null;
             /** @description The confirmation recorded for this run, if one has been satisfied. */
             confirmation: components["schemas"]["RunConfirmation"] | null;
-            /** @description The recovery material, if it was armed. Its presence is what "recovery is armed" means. */
+            /** @description The MTU restoration checkpoint, if recorded. The NetworkManager device checkpoint is separate; see profile-status. */
             checkpoint: components["schemas"]["RunCheckpoint"] | null;
-            /** @description The connection guard, if one was established for this run. Its presence is what "a guard is armed" means, and the store refuses a change to the object carrying the management path without one. */
+            /** @description The MTU connection guard record, if present. Check its phase and settlement rather than inferring that it is still armed. */
             guard: components["schemas"]["RunGuard"] | null;
             change: components["schemas"]["Change"] | null;
             /**
@@ -5502,7 +7017,7 @@ export interface components {
             intent_version: number;
             /**
              * Management Path
-             * @description The target's proven relation to the operator's path at arming time. The store accepts only `not_on_management_path` here: guarded mutation of the path an operator is reached over is a capability this build does not have, so a checkpoint for one cannot be armed at all.
+             * @description The published MTU plan's management-path relation. Ordinary Apply requires `not_on_management_path` for an unguarded plan and `on_management_path` for a guarded plan. This record is not fresh connection evidence.
              */
             management_path: string;
             /** Evidence Id */
@@ -5538,7 +7053,7 @@ export interface components {
             preview_digest: string;
             /**
              * Required Method
-             * @description What the published policy demanded.
+             * @description What this grant's policy required, not necessarily the preview's legacy method.
              */
             required_method: string;
             /**
@@ -5603,18 +7118,17 @@ export interface components {
         };
         /**
          * RunGuard
-         * @description The connection guard armed for this run: what is holding it, and what it did.
+         * @description The Run's record of an MTU connection guard attempt.
          *
-         *     Distinct from `preview.guard`, which says what a guard *would* be. This is the one that
-         *     exists. Its `phase` comes from the component actually holding it — the agent on the
-         *     host — and is recorded when that component is asked, never inferred from the clock.
+         *     Unlike `preview.guard`, this record tracks arming and settlement. It can exist
+         *     before the agent confirms arming. Reading it does not query the agent.
          */
         RunGuard: {
             /** Guard Id */
             guard_id: string;
             /**
              * Phase
-             * @description arming | armed | disarmed | fired | lost | unreachable. `arming` means LocalPlane asked and has not heard back, which is a crash window rather than a state anything may be dispatched from. `lost` means the holder no longer knows this guard — the change is done and nothing is watching it. `unreachable` means the holder could not be asked, which is the absence of an answer and not an answer.
+             * @description arming | armed | disarmed | fired | lost | unreachable. `arming` means arming has begun but is not confirmed. `lost` means the holder no longer knows this guard. That can happen during failed arming before a Change exists, or require recovery after dispatch. `unreachable` means no reliable answer was available. Neither phase proves a write or a reversal.
              */
             phase: string;
             /**
@@ -5628,12 +7142,12 @@ export interface components {
             armed_at: string | null;
             /**
              * Expires At
-             * @description The deadline the holder stated, on the holder's clock. Recorded rather than recomputed: that is the clock the reversal will actually run on.
+             * @description The expiry reported by the holder, if recorded. Not proof of a reversal.
              */
             expires_at: string | null;
             /**
              * Window Lapsed
-             * @description Whether the deadline has passed, derived on read and never stored. `true` on an unsettled guard means the reversal has probably happened and nobody has collected its result yet — which is what `POST /runs/{id}/guard/keep` does, and it is why reading this can never move the run on its own.
+             * @description For an unsettled guard with a recorded expiry, whether that time has passed according to the backend clock. Otherwise null. Reading this field neither changes the recorded phase nor establishes the outcome.
              */
             window_lapsed: boolean | null;
             /**
@@ -5647,7 +7161,7 @@ export interface components {
             kept_at: string | null;
             /**
              * Kept Evidence Id
-             * @description The management-path observation that proved this console could still be reached over the changed object. Taken *after* the write, over the path the write could have destroyed — which is why it is a different record from the one the plan rests on.
+             * @description The evidence ID recorded on successful Keep. LocalPlane assesses the Keep request's transport against persisted management-path evidence. The observation need not be newer than the write or distinct from the one used for planning.
              */
             kept_evidence_id: string | null;
             /** Settled At */
@@ -5663,6 +7177,15 @@ export interface components {
             reversal_outcome: string | null;
             /** Reversal Reason */
             reversal_reason: string | null;
+        };
+        /** RunHistory */
+        RunHistory: {
+            /** Host Id */
+            host_id: string;
+            /** Total Count */
+            total_count: number;
+            /** Runs */
+            runs: components["schemas"]["HistoricalRun"][];
         };
         /** RunList */
         RunList: {
@@ -5731,8 +7254,8 @@ export interface components {
          * RunPreviewSummary
          * @description The published plan reduced to what a list needs. The whole of it is on the Run.
          *
-         *     Carries the same two shapes as :class:`PlannedChange` and the same ``kind`` to tell them
-         *     apart, so a list and a detail view never disagree about what a plan would do.
+         *     Read `kind` as on `PlannedChange`. For a profile, use the Run's `profile-status`
+         *     route to review the requested settings.
          */
         RunPreviewSummary: {
             /** Preview Id */
@@ -5746,7 +7269,7 @@ export interface components {
             published_at: string;
             /**
              * Kind
-             * @description field | action
+             * @description field | action | profile
              */
             kind: string;
             /** Field */
@@ -5866,6 +7389,112 @@ export interface components {
             /** Port */
             port: number;
         };
+        /** StallSample */
+        StallSample: {
+            /**
+             * Resource
+             * @enum {string}
+             */
+            resource: "cpu" | "memory" | "io";
+            /**
+             * Scope
+             * @enum {string}
+             */
+            scope: "some" | "full";
+            /** Avg10 */
+            avg10: number;
+            /** Avg60 */
+            avg60: number;
+            /** Avg300 */
+            avg300: number;
+            /** Total Us */
+            total_us: string;
+        };
+        /**
+         * StartupAudit
+         * @description Recorded loaded units only. Differences are not failures or reboot predictions.
+         */
+        StartupAudit: {
+            /** Host Id */
+            host_id: string;
+            inventory: components["schemas"]["StartupInventory"] | null;
+            /** Service Count */
+            service_count: number;
+            /** Comparison Count */
+            comparison_count: number;
+            /** Next Offset */
+            next_offset: number | null;
+            /** Services */
+            services: components["schemas"]["StartupService"][];
+        };
+        /** StartupInventory */
+        StartupInventory: {
+            /** Sweep Id */
+            sweep_id: string;
+            /** Status */
+            status: string;
+            freshness: components["schemas"]["Freshness"];
+            /** Age Seconds */
+            age_seconds: number;
+            /** Missing Count */
+            missing_count: number;
+            /** Issue Count */
+            issue_count: number;
+        };
+        /**
+         * StartupService
+         * @description Newest recorded facts for a member of the inventory, possibly a targeted read.
+         */
+        StartupService: {
+            /** Object Id */
+            object_id: string;
+            /** Canonical Id */
+            canonical_id: string;
+            /** Observation Sweep Id */
+            observation_sweep_id: string;
+            freshness: components["schemas"]["Freshness"];
+            /** Age Seconds */
+            age_seconds: number | null;
+            /** Fidelity */
+            fidelity: string;
+            /** Gap Count */
+            gap_count: number;
+            /**
+             * Comparison
+             * @enum {string}
+             */
+            comparison: "active_masked" | "active_disabled" | "enabled_inactive" | "enabled_failed" | "enabled_exited" | "runtime_only" | "unknown" | "unsupported";
+            /** Unit File State */
+            unit_file_state: string | null;
+            /** Unit File Preset */
+            unit_file_preset: string | null;
+            /** Transient */
+            transient: boolean | null;
+            /** Load State */
+            load_state: string | null;
+            /** Active State */
+            active_state: string | null;
+            /** Sub State */
+            sub_state: string | null;
+            /** Service Type */
+            service_type: string | null;
+            /** Result */
+            result: string | null;
+            /** Inventory Triggers */
+            inventory_triggers: components["schemas"]["StartupTrigger"][];
+            /** Trigger Count */
+            trigger_count: number;
+        };
+        /** StartupTrigger */
+        StartupTrigger: {
+            /** Object Id */
+            object_id: string;
+            /** Canonical Id */
+            canonical_id: string;
+            /** Age Seconds */
+            age_seconds: number | null;
+            freshness: components["schemas"]["Freshness"];
+        };
         /** Statistics */
         Statistics: {
             /** Rx Bytes */
@@ -5884,6 +7513,52 @@ export interface components {
             rx_dropped: number | null;
             /** Tx Dropped */
             tx_dropped: number | null;
+        };
+        /** Status */
+        Status: {
+            /** Run Id */
+            run_id: string;
+            /** Change Id */
+            change_id: string | null;
+            /** Preview Id */
+            preview_id: string;
+            /** Preview Digest */
+            preview_digest: string;
+            /** Object Id */
+            object_id: string;
+            /** Interface */
+            interface: string;
+            /** Profile Uuid */
+            profile_uuid: string;
+            /** Prior Saved Version */
+            prior_saved_version: string;
+            /** Prior Applied Version */
+            prior_applied_version: string;
+            prior: components["schemas"]["IPv4Settings"];
+            requested: components["schemas"]["IPv4Settings"];
+            /** Ownership Gaps */
+            ownership_gaps: string[];
+            /** State */
+            state: string;
+            /** Result */
+            result: string | null;
+            /** Reason */
+            reason: string | null;
+            /** Locked */
+            locked: boolean;
+            /**
+             * Plan Expires At
+             * Format: date-time
+             */
+            plan_expires_at: string;
+            /** Checkpoint Expires At */
+            checkpoint_expires_at: string | null;
+            /** Seconds Left */
+            seconds_left: number | null;
+            /** Blocker */
+            blocker: string | null;
+            /** Review Token */
+            review_token: string | null;
         };
         /** StorageCounters */
         StorageCounters: {
@@ -6537,6 +8212,46 @@ export interface components {
             /** Detail */
             detail: string;
         };
+        /** TrafficHistory */
+        TrafficHistory: {
+            /** Host Id */
+            host_id: string;
+            /** Limited */
+            limited: boolean;
+            /** Sweeps */
+            sweeps: components["schemas"]["TrafficSweep"][];
+        };
+        /** TrafficReading */
+        TrafficReading: {
+            /** Object Id */
+            object_id: string;
+            /** Observation Id */
+            observation_id: string;
+            /**
+             * Observed At
+             * Format: date-time
+             */
+            observed_at: string;
+            /** Rx Bytes */
+            rx_bytes: number | null;
+            /** Tx Bytes */
+            tx_bytes: number | null;
+            /** Carrier */
+            carrier: boolean | null;
+            /** Operstate */
+            operstate: string | null;
+            /** Comparable To Previous */
+            comparable_to_previous: boolean;
+        };
+        /** TrafficSweep */
+        TrafficSweep: {
+            /** Sweep Id */
+            sweep_id: string;
+            /** Complete Inventory */
+            complete_inventory: boolean;
+            /** Readings */
+            readings: components["schemas"]["TrafficReading"][];
+        };
         /**
          * TransitionResult
          * @description The result of an adopt or a release.
@@ -6664,6 +8379,79 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        /**
+         * VerificationOutcome
+         * @description Whether a fresh reading proved the target reached the value that was wanted.
+         *
+         *     A successful mutation acknowledgement is not this. The acknowledgement says the target
+         *     system accepted a request; verification says an independent read, through the ordinary
+         *     observation path, found the value the intent holds. Everything that is not a proof is
+         *     named separately, because "could not read it" and "read it and it is wrong" lead to the
+         *     same recovery and are not the same fact in a record.
+         * @enum {string}
+         */
+        VerificationOutcome: "not_attempted" | "verified" | "mismatch" | "value_unreadable" | "observation_unavailable" | "source_incompatible" | "target_absent";
+        /** WifiRadio */
+        WifiRadio: {
+            /** Enabled */
+            enabled: boolean | null;
+            /** Hardware Enabled */
+            hardware_enabled: boolean | null;
+            /**
+             * Wireless Capabilities
+             * @description NetworkManager NMDeviceWifiCapabilities flags for this device, if reported.
+             */
+            wireless_capabilities?: number | null;
+            /** Mode */
+            mode: ("Ad hoc" | "Infrastructure" | "Access point" | "Mesh") | null;
+            /** Active Ap */
+            active_ap: boolean | null;
+            /** Bitrate Kbps */
+            bitrate_kbps: number | null;
+            /** Frequency Mhz */
+            frequency_mhz: number | null;
+            /** Strength */
+            strength: number | null;
+        };
+        /** WorkloadEvidence */
+        WorkloadEvidence: {
+            /** Object Id */
+            object_id: string;
+            /** Host Id */
+            host_id: string;
+            /** Container Id */
+            container_id: string;
+            /** Inventory Observation Id */
+            inventory_observation_id: string;
+            /** Observation Id */
+            observation_id: string;
+            /** Read Started At */
+            read_started_at: string;
+            /** Read Finished At */
+            read_finished_at: string;
+            /**
+             * Section
+             * @enum {string}
+             */
+            section: "pressure" | "capacity";
+            /** Mount Index */
+            mount_index: number | null;
+            /**
+             * Method
+             * @enum {string}
+             */
+            method: "direct_engine.pidfd.cgroup2" | "direct_engine.pidfd.mountinfo.fstatvfs";
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "observed" | "partial" | "unavailable";
+            /** Reason */
+            reason: ("busy" | "timeout" | "budget" | "denied" | "direct_engine" | "pid_view" | "generation_changed" | "namespace" | "cgroup" | "not_domain" | "mount_changed" | "ambiguous_mount" | "unsupported_filesystem" | "directory_unproven" | "sample_unavailable" | "unavailable") | null;
+            identity: components["schemas"]["InitIdentity"] | null;
+            pressure: components["schemas"]["CgroupPressure"] | null;
+            capacity: components["schemas"]["BindCapacity"] | null;
+        };
     };
     responses: never;
     parameters: never;
@@ -6783,6 +8571,1111 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    profile_status_api_v1_runs__run_id__profile_status_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Status"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    operator_interface_intent_api_v1_network_interfaces__object_id__operator_intent_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                object_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OperatorAdoptRequest"] | components["schemas"]["OperatorReleaseIntentRequest"] | components["schemas"]["OperatorReviseRequest"] | components["schemas"]["OperatorAdoptRuntimeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransitionResult"] | components["schemas"]["IntentRevisionResult"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    operator_apply_run_api_v1_runs__run_id__operator_apply_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OperatorApplyRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Run"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    operator_retry_recovery_api_v1_changes__change_id__recovery_operator_retry_post: {
+        parameters: {
+            query?: never;
+            header: {
+                authorization?: string | null;
+                "If-Recovery-Revision": number;
+            };
+            path: {
+                change_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OperatorRetryRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Change"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    operator_release_recovery_api_v1_changes__change_id__recovery_operator_release_post: {
+        parameters: {
+            query?: never;
+            header: {
+                authorization?: string | null;
+                "If-Recovery-Revision": number;
+            };
+            path: {
+                change_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OperatorReleaseRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Change"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    plan_profile_api_v1_network_interfaces__object_id__connectivity_profile_plan_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                object_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProfileDraft"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Status"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    apply_profile_api_v1_runs__run_id__profile_apply_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Decision"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Status"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    keep_profile_api_v1_runs__run_id__profile_keep_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Keep"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Status"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    inspect_profile_hold_api_v1_changes__change_id__recovery_profile_inspect_post: {
+        parameters: {
+            query?: never;
+            header: {
+                authorization?: string | null;
+                "If-Recovery-Revision": number;
+            };
+            path: {
+                change_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProfileInspectRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProfileInspection"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    release_profile_hold_api_v1_changes__change_id__recovery_profile_release_post: {
+        parameters: {
+            query?: never;
+            header: {
+                authorization?: string | null;
+                "If-Recovery-Revision": number;
+            };
+            path: {
+                change_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProfileReleaseRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Change"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    observe_system_clock_api_v1_system_clock_observe_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClockReport"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request Timeout */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Gateway Timeout */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    observe_system_kernel_api_v1_system_kernel_observe_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KernelReport"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request Timeout */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Gateway Timeout */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    observe_system_packages_api_v1_system_packages_observe_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PackageReport"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request Timeout */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Gateway Timeout */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
         };
@@ -7028,6 +9921,130 @@ export interface operations {
             };
         };
     };
+    observe_neighbours_api_v1_network_interfaces__object_id__neighbours_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                object_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NeighbourRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NeighbourObservation"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    observe_radio_api_v1_network_interfaces__object_id__radio_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                object_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RadioRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RadioObservation"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_connectivity_api_v1_network_interfaces__object_id__connectivity_get: {
         parameters: {
             query?: never;
@@ -7046,6 +10063,59 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ConnectivitySnapshot"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_network_profile_api_v1_network_interfaces__object_id__connectivity_profile_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                object_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProfileDraft"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProfilePlan"];
                 };
             };
             /** @description Unauthorized */
@@ -7201,6 +10271,55 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DnsResult"] | components["schemas"]["TcpResult"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    network_traffic_api_v1_network_traffic_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrafficHistory"];
                 };
             };
             /** @description Unauthorized */
@@ -7498,6 +10617,74 @@ export interface operations {
             };
             /** @description Forbidden */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_startup_audit_api_v1_systemd_startup_audit_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StartupAudit"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7871,6 +11058,95 @@ export interface operations {
             };
         };
     };
+    read_workload_evidence_api_v1_docker_containers__object_id__evidence_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                object_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PressureRequest"] | components["schemas"]["CapacityRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkloadEvidence"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Container not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request body exceeded one second. */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description selection_changed or workload_not_running. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Invalid selection or request body. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No verified agent response. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
     read_container_stats_api_v1_docker_containers__object_id__stats_post: {
         parameters: {
             query?: never;
@@ -8041,6 +11317,78 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    compare_container_sweeps_api_v1_observations_sweeps_compare_get: {
+        parameters: {
+            query: {
+                /** @description First saved Docker inventory sweep ID. */
+                left: string;
+                /** @description Second, distinct saved Docker inventory sweep ID. */
+                right: string;
+                /** @description Maximum IDs per side. */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContainerSweepComparison"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
         };
@@ -8571,6 +11919,113 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Run"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    run_history_api_v1_history_runs_get: {
+        parameters: {
+            query?: {
+                domain?: ("network" | "docker" | "systemd") | null;
+                risk?: ("low" | "medium" | "high" | "medium_or_higher" | "unknown") | null;
+                state?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunHistory"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    change_history_api_v1_history_changes_get: {
+        parameters: {
+            query?: {
+                domain?: ("network" | "docker" | "systemd") | null;
+                risk?: ("low" | "medium" | "high" | "medium_or_higher" | "unknown") | null;
+                result?: components["schemas"]["ChangeResult"] | null;
+                recovery?: ("not_required" | "unresolved" | "resolved") | null;
+                mutation?: components["schemas"]["MutationOutcome"] | null;
+                verification?: components["schemas"]["VerificationOutcome"] | null;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChangeHistory"];
                 };
             };
             /** @description Unauthorized */

@@ -171,6 +171,9 @@ class RecoveryReason(StrEnum):
 
     APPLY_WRITE_UNKNOWN = "apply_write_unknown"
 
+    PROFILE_UNPROVEN = "profile_unproven"
+    """A saved write was acknowledged, but the guarded profile outcome is not proved."""
+
     APPLY_INTERRUPTED_AFTER_WRITE = "apply_interrupted_after_write"
     """The dispatch recorded that it wrote, and the process died before the Run ended.
 

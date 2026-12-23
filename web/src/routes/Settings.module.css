@@ -48,7 +48,14 @@
   outline-offset: 3px;
 }
 
-.installation { min-width: 0; }
+.installation { min-width: 0; overflow-wrap: anywhere; }
+.notice {
+  margin: 8px 0 12px;
+  max-width: 90ch;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--dim);
+}
 .componentGrid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -58,6 +65,30 @@
 .schemaDetails { margin: 10px 0; }
 .schemaDetails summary { cursor: pointer; color: var(--dim); font-size: 12px; }
 .evidenceStamp { display: block; color: var(--faint); font-size: 11px; margin-top: 3px; }
+.trailGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(310px, 40%);
+  gap: 14px;
+  align-items: start;
+  margin-top: 14px;
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+.trailRow {
+  display: grid;
+  gap: 4px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--rule3);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.trailRow a, .trailRow button { justify-self: start; }
+.trailRow button[aria-pressed="true"] { color: var(--bg); background: var(--ink); }
+.trailRow code, .trailGrid code { font-family: var(--mono); }
+
+@media (max-width: 860px) {
+  .trailGrid { grid-template-columns: minmax(0, 1fr); }
+}
 
 @media (max-width: 720px) {
   .componentGrid { grid-template-columns: minmax(0, 1fr); gap: 14px; }

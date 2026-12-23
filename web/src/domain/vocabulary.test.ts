@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 /**
  * The safety guarantees, asserted.
  *

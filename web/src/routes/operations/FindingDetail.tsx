@@ -25,6 +25,7 @@ import { ScopeBar } from '@/components/layout/ScopeBar';
 import { findingComparison, findingStatus, humanise } from '@/domain/vocabulary';
 import { useResource } from '@/hooks/useResource';
 import { formatTimestamp, formatTypedValue } from '@/domain/format';
+import { MtuCandidates } from './MtuCandidates';
 import styles from './FindingDetail.module.css';
 
 /**
@@ -41,17 +42,17 @@ function text(value: unknown): string | null {
   return null;
 }
 
-/** The backend models a typed value as `{type, value}`; render the value, keep the type. */
+/** Preserve the published value type, including older `type` records. */
 function typed(value: unknown): { text: string | null; kind: string | null } {
   if (typeof value !== 'object' || value === null) return { text: null, kind: null };
-  const record = value as { value?: unknown; type?: unknown };
+  const record = value as { value?: unknown; type?: unknown; value_type?: unknown };
   const raw = record.value;
   return {
     text:
       raw === null || raw === undefined
         ? null
         : formatTypedValue(raw as boolean | number | string),
-    kind: typeof record.type === 'string' ? record.type : null,
+    kind: typeof record.value_type === 'string' ? record.value_type : typeof record.type === 'string' ? record.type : null,
   };
 }
 
@@ -77,6 +78,7 @@ export function FindingDetail(): JSX.Element {
   return (
     <ResourceView resource={resource} what="finding" loadingLabel="Reading finding…">
       {(finding, meta) => {
+        if (finding.finding_id !== findingId) return <p role="alert">No matching finding record.</p>;
         const evidence = finding.evidence as Record<string, unknown>;
         const isDrift = 'field' in evidence;
         const intended = typed(evidence['intended']);
@@ -244,6 +246,9 @@ export function FindingDetail(): JSX.Element {
                   </PlateBody>
                   <PlateFoot source="published by the backend; nothing here re-derives it" />
                 </Plate>
+                {finding.finding_type === 'network.interface.drift' && finding.subject === 'mtu' &&
+                  evidence['field'] === 'mtu' &&
+                  <MtuCandidates key={JSON.stringify([findingId, finding.host_id, finding.object_id])} finding={finding} />}
               </div>
 
               <div className={styles.column}>

@@ -2,24 +2,11 @@ import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent as 
 import { createPortal } from 'react-dom';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { endpoints } from '@/api/endpoints';
-import { OPERATIONS_WITH_UI_CONTROLS } from '@/domain/execution';
 import { changeUrl, findingUrl, runUrl } from '@/domain/recordLink';
-import { serviceIntentUrl, type ServiceOperation } from '@/domain/serviceIntent';
+import { containerItem, destinations, interfaceItem, MAX_RESULTS, serviceActions, unitItem, type SearchItem } from './searchDestinations';
 import styles from './GlobalSearch.module.css';
 
 type SearchDomain = 'Network' | 'System' | 'Workloads' | 'Runs' | 'Changes' | 'Findings';
-
-type SearchItem = {
-  id: string;
-  name: string;
-  domain: SearchDomain;
-  kind: string;
-  to: string;
-  fields?: string[];
-  state?: string;
-  service?: boolean;
-  operation?: ServiceOperation;
-};
 
 type Source = {
   label: SearchDomain;
@@ -27,7 +14,6 @@ type Source = {
   items: SearchItem[];
 };
 
-const MAX_RESULTS = 40;
 const SOURCE_LABELS: readonly SearchDomain[] = ['Network', 'System', 'Workloads', 'Runs', 'Changes', 'Findings'];
 
 function loadingSources(): Source[] {
@@ -38,6 +24,12 @@ function resultId(index: number): string {
   return `global-search-result-${index}`;
 }
 
+function resultLabel(item: SearchItem): string {
+  if (item.operation) return `Stage ${item.name}, ${item.id}`;
+  if (item.kind === 'view') return `Open ${item.domain} view ${item.name}`;
+  return `Open ${item.domain} ${item.kind} ${item.name}, ${item.id}${item.state ? `, ${item.state}` : ''}`;
+}
+
 export function GlobalSearch(): JSX.Element {
   const navigate = useNavigate();
   const location = useLocation();
@@ -45,7 +37,7 @@ export function GlobalSearch(): JSX.Element {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [sources, setSources] = useState<Source[]>(loadingSources);
-  const [activeIdentity, setActiveIdentity] = useState<Pick<SearchItem, 'domain' | 'id' | 'operation'> | null>(null);
+  const [activeRoute, setActiveRoute] = useState<string | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -57,7 +49,8 @@ export function GlobalSearch(): JSX.Element {
     const active = document.activeElement;
     previousFocusRef.current = active instanceof HTMLElement ? active : triggerRef.current;
     setQuery('');
-    setActiveIdentity(null);
+    setActiveRoute(null);
+    setSources(loadingSources());
     setOpen(true);
   }, [open]);
 
@@ -99,37 +92,11 @@ export function GlobalSearch(): JSX.Element {
     inputRef.current?.focus();
     const controller = new AbortController();
     let live = true;
-    setSources(loadingSources());
 
     const requests: readonly Promise<SearchItem[]>[] = [
-      endpoints.interfaces({ signal: controller.signal }).then((list) =>
-        list.interfaces.map((item) => ({
-          id: item.object_id,
-          name: item.name,
-          domain: 'Network',
-          kind: 'interface',
-          to: `/network/${encodeURIComponent(item.object_id)}`,
-        })),
-      ),
-      endpoints.systemdUnits({ signal: controller.signal }).then((list) =>
-        list.units.map((item) => ({
-          id: item.object_id,
-          name: item.canonical_id,
-          domain: 'System',
-          kind: 'systemd unit',
-          service: item.unit_type === 'service' && item.load_state === 'loaded',
-          to: `/system/${encodeURIComponent(item.object_id)}`,
-        })),
-      ),
-      endpoints.containers({ signal: controller.signal }).then((list) =>
-        list.containers.map((item) => ({
-          id: item.object_id,
-          name: item.name,
-          domain: 'Workloads',
-          kind: 'container',
-          to: `/workloads/${encodeURIComponent(item.object_id)}`,
-        })),
-      ),
+      endpoints.interfaces({ signal: controller.signal }).then((list) => list.interfaces.map(interfaceItem)),
+      endpoints.systemdUnits({ signal: controller.signal }).then((list) => list.units.map(unitItem)),
+      endpoints.containers({ signal: controller.signal }).then((list) => list.containers.map(containerItem)),
       endpoints.runs({ state: 'all', limit: 50 }, { signal: controller.signal }).then((list) =>
         list.runs.map((item) => ({
           id: item.run_id,
@@ -182,42 +149,33 @@ export function GlobalSearch(): JSX.Element {
 
   const runMode = query.trim().startsWith('>');
   const relevantSources = runMode ? sources.filter((source) => source.label === 'System') : sources;
-  const allItems = relevantSources.flatMap((source) => source.items).flatMap((item): SearchItem[] =>
-    !runMode ? [item] : item.service ? OPERATIONS_WITH_UI_CONTROLS.map((operation) => ({
-      ...item, operation, kind: operation.split('.').at(-1)!,
-      name: `${operation.split('.').at(-1)} ${item.name}`,
-      to: serviceIntentUrl(item.id, operation),
-    })) : []);
+  const items = open ? relevantSources.flatMap((source) => source.items) : [];
   const needle = (runMode ? query.trim().slice(1) : query).trim().toLowerCase();
-  const matches = needle
-    ? allItems.filter(
-        (item) => {
-          if (runMode) {
-            const [action = '', ...target] = needle.split(/\s+/);
-            return item.kind.startsWith(action) && target.every((part) =>
-              `${item.name} ${item.id}`.toLowerCase().includes(part));
-          }
-          return [item.name, item.id, ...(item.fields ?? [])].some((field) => field.toLowerCase().includes(needle));
-        },
-      )
-    : allItems;
+  const matches = !open ? [] : runMode ? serviceActions(items, needle) : destinations(items, needle);
   const visibleMatches = matches.slice(0, MAX_RESULTS);
+  const seenNames = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const { name } of visibleMatches) {
+    if (seenNames.has(name)) duplicates.add(name);
+    seenNames.add(name);
+  }
   const loading = relevantSources.some((source) => source.status === 'loading');
   const failed = relevantSources.filter((source) => source.status === 'failed');
   const successful = relevantSources.filter((source) => source.status === 'success');
   const fullFailure = !loading && successful.length === 0;
   // Until explicit keyboard intent, follow the first result. A displaced explicit
   // identity selects nothing rather than silently opening a replacement or hidden item.
-  const selectedIndex = activeIdentity
-    ? visibleMatches.findIndex((item) => item.domain === activeIdentity.domain && item.id === activeIdentity.id && item.operation === activeIdentity.operation)
+  const selectedIndex = activeRoute
+    ? visibleMatches.findIndex((item) => item.to === activeRoute)
     : visibleMatches.length > 0 ? 0 : -1;
 
   useEffect(() => {
     if (open) document.getElementById(resultId(selectedIndex))?.scrollIntoView?.({ block: 'nearest' });
-  }, [open, selectedIndex]);
+  }, [open, selectedIndex, query]);
 
   const selectItem = (item: SearchItem): void => {
-    dismiss(false);
+    previousFocusRef.current = triggerRef.current;
+    dismiss();
     navigate(item.to);
   };
 
@@ -237,7 +195,7 @@ export function GlobalSearch(): JSX.Element {
         ? (selectedIndex + 1) % visibleMatches.length
         : (selectedIndex < 0 ? visibleMatches.length - 1 : (selectedIndex - 1 + visibleMatches.length) % visibleMatches.length);
       const next = visibleMatches[nextIndex]!;
-      setActiveIdentity(next);
+      setActiveRoute(next.to);
       inputRef.current?.focus();
       return;
     }
@@ -303,13 +261,13 @@ export function GlobalSearch(): JSX.Element {
           >
             <label className={styles.queryLabel}>
               <span className={styles.queryGlyph} aria-hidden="true">⌕</span>
-              <span className="visually-hidden">Search objects and records by name, ID, operation, summary or state</span>
+              <span className="visually-hidden">Search views, tabs, objects and records by name, ID, operation, summary or state</span>
               <input
                 ref={inputRef}
                 className={styles.query}
                 type="search"
                 value={query}
-                placeholder="Search — or type > for a service action"
+                placeholder="Search views, objects and records — or type >"
                 autoComplete="off"
                 role="combobox"
                 aria-autocomplete="list"
@@ -318,7 +276,7 @@ export function GlobalSearch(): JSX.Element {
                 aria-activedescendant={visibleMatches[selectedIndex] ? resultId(selectedIndex) : undefined}
                 onChange={(event) => {
                   setQuery(event.target.value);
-                  setActiveIdentity(null);
+                  setActiveRoute(null);
                 }}
               />
               {runMode ? <span className={styles.resultKind}>run</span> : null}
@@ -333,54 +291,59 @@ export function GlobalSearch(): JSX.Element {
             </label>
 
             <div className={styles.status} aria-live="polite">
-              {runMode
-                ? <p>Start, stop or restart a loaded service. Selection stages an action; explicit Plan creates a Run. Protection and execution are assessed by the backend.</p>
-                : <p>Recent records only: up to 50 Runs, 100 Changes and 100 Findings (open and resolved). Older records may be excluded; returned counts are not history totals.</p>}
-              {loading ? <p>{runMode ? 'Reading service targets…' : 'Reading objects and recent records…'}</p> : null}
-              {!loading && fullFailure ? (
-                <p role="alert">{runMode ? 'Service actions are unavailable. System units could not be read.' : 'Search is unavailable. None of the sources could be read.'}</p>
+              {fullFailure ? (
+                <p role="alert">{runMode ? 'Service actions are unavailable. System units could not be read.' : 'None of the sources could be read. Only views are available.'}</p>
               ) : null}
               {!fullFailure && failed.length > 0 ? (
                 <p className={styles.partial} role="status">
-                  Partial coverage: {failed.map((source) => source.label).join(', ')} could not be read. Results include only successful reads.
+                  Partial coverage: {failed.map((source) => source.label).join(', ')} could not be read. Views remain available.
                 </p>
               ) : null}
+              {loading ? <p>{runMode ? 'Reading service targets…' : 'Reading objects and recent records…'}</p> : null}
+              {activeRoute && selectedIndex < 0 && (
+                <p role="status">Selection no longer visible. Use ↑ or ↓ to select again, or refine the query.</p>
+              )}
+              {runMode
+                ? <p>Start, stop or restart a loaded service with current evidence. Selection stages an action; explicit Plan creates a Run. Protection and execution are assessed by the backend.</p>
+                : <>
+                  <p>Find a view or pair a tab with a name or ID, e.g. <code>journal sshd</code>.</p>
+                  <p>Recent records only: up to 50 Runs, 100 Changes and 100 Findings (open and resolved). Older records may be excluded; returned counts are not history totals.</p>
+                </>}
             </div>
 
             <div className={styles.results}>
               {loading ? <p className={styles.state}>{runMode ? 'Loading service targets…' : 'Loading objects and recent records…'}</p> : null}
-              {!loading && !fullFailure && !needle && allItems.length === 0 ? (
-                <p className={styles.state}>{runMode ? 'No loaded services were returned. Other unit types and unloaded services are not action targets.' : 'No objects or recent records were returned by the available sources.'}</p>
+              {!loading && !fullFailure && !needle && (runMode ? matches : items).length === 0 ? (
+                <p className={styles.state}>{runMode ? 'No loaded services were returned with current evidence in the latest inventory.' : 'No objects or recent records were returned by the available sources.'}</p>
               ) : null}
-              {!loading && !fullFailure && needle && visibleMatches.length === 0 ? (
-                <p className={styles.state}>{runMode ? `No loaded service actions match “${needle}”. Try > start, > stop or > restart followed by a service name or ID.` : `No loaded objects or records match “${query.trim()}”.`}</p>
+              {!loading && !(runMode && fullFailure) && needle && visibleMatches.length === 0 ? (
+                <p className={styles.state}>{runMode ? `No loaded service actions match “${needle}”. Try > start, > stop or > restart followed by a service name or ID.` : `No available views, tabs, objects or records match “${query.trim()}”.`}</p>
               ) : null}
               <div id={`${instanceId}-results`} role="listbox" aria-label="Search results">
-              {!fullFailure
-                ? visibleMatches.map((item, index) => (
-                    <button
-                      key={JSON.stringify([item.domain, item.id, item.operation])}
-                      id={resultId(index)}
-                      type="button"
-                      role="option"
-                      tabIndex={-1}
-                      aria-selected={index === selectedIndex}
-                      aria-label={item.operation ? `Stage ${item.name}, ${item.id}` : `Open ${item.domain} ${item.kind} ${item.name}, ${item.id}${item.state ? `, ${item.state}` : ''}`}
-                      className={`${styles.result} ${index === selectedIndex ? styles.active : ''}`}
-                      onClick={() => selectItem(item)}
-                    >
-                      <span className={styles.resultKind} title={item.kind}>{item.kind}</span>
-                      <span className={styles.resultName} title={item.name}>{item.name}</span>
-                      <span className={styles.resultMeta} title={`${item.state ?? item.domain} · ${item.id}`}>
-                        {item.state ?? item.domain} · {item.id}
-                      </span>
-                    </button>
-                  ))
-                : null}
+                {visibleMatches.map((item, index) => (
+                  <button
+                    key={item.to}
+                    id={resultId(index)}
+                    type="button"
+                    role="option"
+                    tabIndex={-1}
+                    aria-selected={index === selectedIndex}
+                    aria-label={resultLabel(item)}
+                    data-duplicate={duplicates.has(item.name) || undefined}
+                    className={`${styles.result} ${index === selectedIndex ? styles.active : ''}`}
+                    onClick={() => selectItem(item)}
+                  >
+                    <span className={styles.resultKind} title={item.kind}>{item.kind}</span>
+                    <span className={styles.resultName} title={item.name}>{item.name}</span>
+                    <span className={styles.resultMeta} title={item.kind === 'view' ? item.domain : item.id}>
+                      {item.kind === 'view' ? item.domain : `${item.state ?? item.domain} · ${item.id}`}
+                    </span>
+                  </button>
+                ))}
               </div>
               {!loading && !fullFailure && matches.length > MAX_RESULTS ? (
                 <p className={styles.truncated}>
-                  Showing the first {MAX_RESULTS} loaded matches. Refine the query to see a specific {runMode ? 'service action' : 'object or record'}.
+                  Showing the first {MAX_RESULTS} loaded matches. Refine the query to see a specific {runMode ? 'service action' : 'tab, object or record'}.
                 </p>
               ) : null}
             </div>

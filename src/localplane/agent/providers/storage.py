@@ -13,7 +13,7 @@ import selectors
 import signal
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
 
 from localplane.protocol.storage import (
     OUTPUT_BYTES, TOTAL_SECONDS, WORK_SECONDS, StorageObservation,
@@ -26,6 +26,17 @@ class CollectionFailure(Exception):
         super().__init__(reason)
 
 
+class CollectionTimeout(CollectionFailure):
+    pass
+
+
+class CollectionBusy(Exception):
+    pass
+
+
+WORKLOAD_OUTPUT_BYTES = 256 * 1024
+
+
 class CollectionChild:
     """Fork without an exec-error-pipe handshake that could block the parent.
 
@@ -34,7 +45,8 @@ class CollectionChild:
     No inherited serving sockets or other descriptors are kept in the child.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, job: Callable[[Callable[[], None]], dict] | None = None, *,
+                 output_limit: int | None = None) -> None:
         reader, writer = os.pipe2(os.O_CLOEXEC)
         try:
             self.stdout = os.fdopen(reader, "rb", buffering=0)
@@ -57,9 +69,14 @@ class CollectionChild:
                 os.closerange(writer + 1, 2**31 - 1)
                 def work() -> None:
                     os.write(writer, b'{"event":"work"}\n')
-                answer = collect(KernelEvidence(), work).as_dict()
+                answer = job(work) if job else collect(KernelEvidence(), work).as_dict()
                 encoded = json.dumps({"result": answer}, ensure_ascii=True).encode() + b"\n"
-                if len(encoded) + 128 * 32 > OUTPUT_BYTES:
+                if output_limit is not None:
+                    if len(encoded) > output_limit:
+                        return  # finally exits; parent rejects EOF without a result
+                elif job and len(encoded) + 2048 > WORKLOAD_OUTPUT_BYTES:
+                    encoded = b'{"result":{"reason":"budget"}}\n'
+                elif len(encoded) + 128 * 32 > OUTPUT_BYTES:
                     encoded = json.dumps({"result": StorageObservation("unavailable", "Response exceeded its byte limit.").as_dict()}).encode() + b"\n"
                 view = memoryview(encoded)
                 while view:
@@ -89,32 +106,24 @@ class CollectionChild:
         os.kill(self.pid, signal.SIGKILL)
 
 
-class StorageCollector:
-    """One instance is shared by all production services in this process."""
+class CollectionSlot:
+    """A process-wide slot per collection family. No queue or replacement until reap."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._child: Any = None
 
-    def observe(self) -> dict:
+    def _run(self, spawn: Callable, receive: Callable) -> dict:
         if not self._lock.acquire(blocking=False):
-            return StorageObservation("busy", "A filesystem collection is already running.").as_dict()
+            raise CollectionBusy("Another filesystem request is in progress.")
         try:
             if self._child is not None:
                 if self._child.poll() is None:
-                    return StorageObservation(
-                        "busy", "Previous collector has not exited; no replacement was started."
-                    ).as_dict()
+                    raise CollectionBusy("The previous collector has not been reaped. No new read started.")
                 self._child = None
             try:
-                self._child = self._spawn()
-                return self._receive(self._child)
-            except CollectionFailure as exc:
-                return StorageObservation("unavailable", str(exc)).as_dict()
-            except ValueError:
-                return StorageObservation("unavailable", "Collector returned malformed evidence.").as_dict()
-            except OSError:
-                return StorageObservation("unavailable", "Collector could not be started or read.").as_dict()
+                self._child = spawn()
+                return receive(self._child)
             finally:
                 if self._child is not None:
                     if self._child.poll() is None:
@@ -131,45 +140,73 @@ class StorageCollector:
             self._lock.release()
 
     @staticmethod
-    def _spawn() -> CollectionChild:
-        return CollectionChild()
-
-    @staticmethod
-    def _receive(child: Any) -> dict:
+    def _receive(child: Any, deadline: float | None = None, limit: int = OUTPUT_BYTES) -> dict:
         assert child.stdout is not None
         os.set_blocking(child.stdout.fileno(), False)
-        total_deadline = time.monotonic() + TOTAL_SECONDS
-        work_deadline = total_deadline
+        total_deadline = deadline if deadline is not None else time.monotonic() + TOTAL_SECONDS
+        work_deadline = None
         pending = bytearray()
         received = 0
         answer = None
+
+        def checked_time() -> float:
+            now = time.monotonic()
+            # A late wakeup can cross both limits. Neither identifies a slow mount.
+            if work_deadline is not None and now >= work_deadline:
+                if now >= total_deadline:
+                    raise CollectionTimeout("Collection timed out: both limits had expired when checked.")
+                raise CollectionTimeout(f"Collection timed out: the {int(WORK_SECONDS * 1000)} ms work limit expired.")
+            if now >= total_deadline:
+                raise CollectionTimeout(f"Collection timed out: the {int(TOTAL_SECONDS * 1000)} ms overall limit expired.")
+            return now
+
         with selectors.DefaultSelector() as selector:
             selector.register(child.stdout, selectors.EVENT_READ)
             while True:
-                remaining = min(total_deadline, work_deadline) - time.monotonic()
-                if remaining <= 0 or not selector.select(remaining):
-                    raise CollectionFailure("Collection timed out; the slot is retained until actual child exit/reap.")
+                end = total_deadline if work_deadline is None else min(total_deadline, work_deadline)
+                if not selector.select(end - checked_time()):
+                    checked_time()
+                    raise CollectionTimeout("Collection wait ended without a result; no limit was confirmed expired.")
                 chunk = os.read(child.stdout.fileno(), 8192)
+                checked_time()  # Readiness is not receipt, including final EOF.
                 if not chunk:
                     if answer is None or pending:
                         raise CollectionFailure()
                     return answer
                 received += len(chunk)
-                if received > OUTPUT_BYTES:
+                if received > limit:
                     raise CollectionFailure("Collector output exceeded the 512 KiB response limit.")
                 pending.extend(chunk)
                 while b"\n" in pending:
                     line, _, rest = pending.partition(b"\n")
                     pending = bytearray(rest)
                     message = json.loads(line)
+                    now = checked_time()  # Parsing must finish before resetting a work deadline.
                     if message == {"event": "work"} and answer is None:
-                        work_deadline = time.monotonic() + WORK_SECONDS
+                        work_deadline = now + WORK_SECONDS
                     elif (isinstance(message, dict) and set(message) == {"result"}
                           and isinstance(message["result"], dict) and answer is None):
                         answer = message["result"]
-                        work_deadline = total_deadline
                     else:
                         raise CollectionFailure()
+
+
+class StorageCollector(CollectionSlot):
+    @staticmethod
+    def _spawn() -> CollectionChild:
+        return CollectionChild()
+
+    def observe(self) -> dict:
+        try:
+            return self._run(self._spawn, self._receive)
+        except CollectionBusy as exc:
+            return StorageObservation("busy", str(exc)).as_dict()
+        except CollectionFailure as exc:
+            return StorageObservation("unavailable", str(exc)).as_dict()
+        except ValueError:
+            return StorageObservation("unavailable", "Collector returned malformed evidence.").as_dict()
+        except OSError:
+            return StorageObservation("unavailable", "Collector could not be started or read.").as_dict()
 
 
 COLLECTOR = StorageCollector()

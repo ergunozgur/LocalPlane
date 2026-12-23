@@ -5,6 +5,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import type { NetworkInterface } from '@/api/types';
 import { BACKEND, stubBackend } from '@/test/backend';
 import { InterfaceDetail } from './InterfaceDetail';
+import styles from './InterfaceDetail.module.css';
 import { endpoints } from '@/api/endpoints';
 import { CONNECTIVITY, ROUTE } from '@/test/connectivity';
 import type { RouteResult } from '@/api/types';
@@ -12,6 +13,82 @@ import type { RouteResult } from '@/api/types';
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 const base = BACKEND['/api/v1/network/interfaces/obj_if'] as NetworkInterface;
+
+it('preserves the exact selected address and existing query across workspace navigation', async () => {
+  const user = userEvent.setup();
+  const id = 'port/1?#';
+  const name = 'long-name-'.repeat(10);
+  const path = `/network/${encodeURIComponent(id)}`;
+  stubBackend({ [`/api/v1/network/interfaces/${encodeURIComponent(id)}`]: { ...base, object_id: id, name } });
+  render(<MemoryRouter initialEntries={[`${path}?filter=lan&tab=configure`]}>
+    <Routes><Route path="/network/:objectId" element={<InterfaceDetail />} /></Routes>
+  </MemoryRouter>);
+  const configure = await screen.findByRole('tabpanel', { name: 'Configure' });
+  const title = screen.getByRole('heading', { name, level: 2 });
+  expect(title.closest('section')!.parentElement).toHaveClass(styles.workspace!);
+  const crumbs = within(screen.getByRole('navigation', { name: 'Breadcrumb' }));
+  expect(crumbs.getByText(name)).toHaveAttribute('aria-current', 'page');
+  expect(within(configure).getByRole('link', { name: /MTU controls/ })).toHaveAttribute('href', `${path}?filter=lan&tab=intent`);
+  await user.click(screen.getByRole('tab', { name: 'Overview' }));
+  const overview = screen.getByRole('tabpanel', { name: 'Overview' });
+  const traffic = within(overview).getByRole('link', { name: 'Traffic' });
+  expect(traffic).toHaveAttribute('href', `${path}?filter=lan&tab=traffic`);
+  await user.click(traffic);
+  expect(screen.getByRole('tabpanel', { name: 'Traffic' })).toHaveTextContent('History unavailable for this selection.');
+  expect(screen.queryByRole('group', { name: 'Stored sample range' })).toBeNull();
+});
+
+it.each(['matching', 'other observation', 'other intent'] as const)('compares only matching interface evidence: %s', async mode => {
+  const intent = { intent_id: 'intent-1', version: 3, controlled_fields: ['mtu', 'admin_up'], created_at: base.first_seen_at };
+  const management = { state: 'managed', reason: 'adopted' };
+  stubBackend({
+    '/api/v1/network/interfaces/obj_if': { ...base, management, intent, reconciliation: 'drifted',
+      statistics: { ...base.statistics, rx_packets: Number.MAX_SAFE_INTEGER + 1, tx_errors: null } },
+    '/api/v1/network/interfaces/obj_if/reconciliation': {
+      object_id: base.object_id, management, intent: { ...intent, version: mode === 'other intent' ? 4 : 3 },
+      reconciliation: {
+        state: 'drifted', reason: 'controlled_field_differs', as_of: base.last_seen_at,
+        observation: { ...base.observation, observation_id: mode === 'other observation' ? 'obs_2' : base.observation!.observation_id },
+        fields: [
+          { field: 'mtu', comparison: 'differs', observed: 1500, intended: 1400 },
+          { field: 'admin_up', comparison: 'unknown', observed: null, intended: true },
+        ],
+      },
+    },
+  });
+  render(<MemoryRouter initialEntries={['/network/obj_if']}>
+    <Routes><Route path="/network/:objectId" element={<InterfaceDetail />} /></Routes>
+  </MemoryRouter>);
+  const panel = within(await screen.findByRole('tabpanel', { name: 'Overview' }));
+  expect(panel.getAllByRole('heading').slice(0, 3).map(h => h.textContent)).toEqual(['Observed ↔ Intended', 'Link', 'Counters']);
+  const counters = within(panel.getByRole('table', { name: 'Interface counters' }));
+  expect(counters.getByText('Not exact')).toBeVisible();
+  expect(counters.getByRole('img', { name: 'TX Errors unknown' })).toBeVisible();
+  expect(counters.getByRole('row', { name: /Dropped/ })).toHaveTextContent('Dropped20');
+  if (mode === 'matching') {
+    const table = within(await panel.findByRole('table', { name: 'Observed against Intended' }));
+    expect(table.getByRole('cell', { name: 'differs' })).toHaveTextContent('≠');
+    expect(table.getByRole('cell', { name: 'not compared' })).toBeEmptyDOMElement();
+    expect(table.getByText('1400')).toBeVisible();
+  } else {
+    expect(await panel.findByText(/Comparison unavailable/)).toBeVisible();
+    expect(panel.queryByText('1400')).toBeNull();
+  }
+});
+
+it('preserves the observed-only path, missing counters and older profile evidence without an editor', async () => {
+  stubBackend({ '/api/v1/network/interfaces/obj_if': { ...base, statistics: null, addresses: null } });
+  vi.spyOn(endpoints, 'connectivity').mockResolvedValue(CONNECTIVITY);
+  render(<MemoryRouter initialEntries={['/network/obj_if']}>
+    <Routes><Route path="/network/:objectId" element={<InterfaceDetail />} /></Routes>
+  </MemoryRouter>);
+  expect(await screen.findByText(/Counters unavailable/)).toBeVisible();
+  expect(screen.queryByText('None reported')).toBeNull();
+  await userEvent.click(screen.getByRole('link', { name: 'Configure' }));
+  expect(await screen.findByText(/matching, current saved profile/)).toBeVisible();
+  expect(screen.queryByRole('form')).toBeNull();
+  expect(screen.getByRole('link', { name: /MTU controls/ })).toBeVisible();
+});
 
 it('keeps a pending explicit action and its input/result across tabs without cancelling or resubmitting', async () => {
   stubBackend();

@@ -37,6 +37,7 @@ class Settings:
     maintenance_dir: Path | None = None
     release_manifest: Path | None = None
     release_root: Path | None = None
+    profile_interface: str | None = None
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> "Settings":
@@ -65,6 +66,7 @@ class Settings:
             maintenance_dir=optional_path("MAINTENANCE_DIR"),
             release_manifest=optional_path("RELEASE_MANIFEST"),
             release_root=optional_path("RELEASE_ROOT"),
+            profile_interface=env.get(ENV_PREFIX + "PROFILE_INTERFACE") or None,
         )
 
     def maintenance_root(self) -> Path | None:

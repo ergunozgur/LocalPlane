@@ -6,6 +6,7 @@ import { DataTable } from '@/components/primitives/DataTable';
 import { Value } from '@/components/semantic/UnknownValue';
 import { Disclosure } from '@/components/semantic/Evidence';
 import { ConnectivityEvidencePlate, type ConnectivityEvidence } from './ConnectivityPanel';
+import { ResolverScopes } from './ResolverScopes';
 import styles from './ConnectivityPanel.module.css';
 import local from './ConnectivitySnapshotView.module.css';
 
@@ -162,6 +163,7 @@ export function ConnectivitySnapshotView({ snapshot: s, readAt }: { snapshot: Co
         { key: 'current', header: 'Current server', render: (r) => <Value value={r.current_server} mono /> },
         { key: 'default', header: 'DNS default-route', render: (r) => <Value value={r.dns_default_route === null || r.dns_default_route === undefined ? null : r.dns_default_route ? 'yes' : 'no'} /> },
       ]} />}
+      <ResolverScopes key={JSON.stringify([s.object_id, readAt, s.resolver])} resolver={s.resolver} />
     </ConnectivityEvidencePlate>
     <ConnectivityEvidencePlate title="Client resolver configuration" evidence={{ ...evidenceView(s.client_resolver.evidence, readAt), facts: [...evidenceView(s.client_resolver.evidence, readAt).facts,
       { label: 'Client mode', value: s.client_resolver.value?.client_mode ?? null },

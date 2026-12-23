@@ -248,10 +248,13 @@ def build_release(repo, output, *, console=None, compile_console=True):
                 raise BuildError("Runtime source is incomplete: " + required)
         dependencies = copy_dependencies(stage, pins)
         console_digest = copy_console(stage, console)
-        for name in ("localplane-agent.service", "localplane-backend.service", "runtime-constraints.txt", "README.md"):
+        for name in ("localplane-agent.service", "localplane-backend.service", "runtime-constraints.txt",
+                     "README.md", "restart.rules.example"):
             put(stage, "packaging/" + name, safe_file(repo / "packaging" / name))
-        for name in ("installation.md", "maintenance-and-update.md"):
+        for name in ("installation.md", "maintenance-and-update.md", "connectivity.md",
+                     "wifi-join-plan.md", "operator-decision-api.md", "service-restart.md"):
             put(stage, "docs/" + name, safe_file(repo / "docs" / name))
+        put(stage, "scripts/check_restart_policy.py", safe_file(repo / "scripts/check_restart_policy.py"))
         put(stage, "LICENSE", safe_file(repo / "LICENSE"))
         write_launchers(stage)
         files = {p.relative_to(stage).as_posix(): file_hash(p) for p in sorted(stage.rglob("*")) if p.is_file()}

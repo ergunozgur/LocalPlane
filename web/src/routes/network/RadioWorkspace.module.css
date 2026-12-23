@@ -1,0 +1,67 @@
+.workspace {
+  container-type: inline-size;
+  min-width: 0;
+  color: var(--dim);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.grid, .side {
+  display: grid;
+  align-items: start;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: var(--sp-4);
+}
+.grid > * { grid-column: span 12; min-width: 0; }
+.grid > .primaryPanel { grid-column: span 7; }
+.grid > .side { grid-column: span 5; grid-template-columns: minmax(0, 1fr); }
+.workspace dt { white-space: normal; }
+.workspace summary { cursor: pointer; color: var(--accent); padding-block: 5px; font-size: 11.5px; }
+.workspace :is(summary, select, input, button, .scroll):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.workspace .scroll:focus-visible { outline-offset: -2px; }
+.scroll { overflow-x: auto; border-top: 1px solid var(--rule3); }
+.scroll > div { overflow: visible; }
+.scroll td {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.scroll td:first-child { color: var(--dim); }
+.percent { display: flex; align-items: center; gap: 9px; font-family: var(--mono); }
+.track { flex: 1; background: var(--inset); height: 6px; border-radius: var(--r-sm); }
+.track > span { display: block; height: 100%; background: var(--accent); border-radius: inherit; }
+.button { composes: button from './NetworkProfileEditor.module.css'; }
+.note { composes: note from './NetworkProfileEditor.module.css'; }
+.warning { composes: warning from './NetworkProfileEditor.module.css'; }
+.state { composes: state from './NetworkProfileEditor.module.css'; }
+.status { padding: 2px 13px; background: var(--inset); }
+.status p { margin: 4px 0; }
+.status a { color: var(--accent); }
+.status [data-state]:not([data-state="observed"]) { color: var(--amber); }
+.section {
+  margin: 9px 0 2px;
+  padding: 4px 0 6px;
+  border-bottom: 1px solid var(--rule3);
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: .11em;
+  text-transform: uppercase;
+}
+.help { grid-column: 2; font-size: 11px; line-height: 1.4; }
+.help p { margin: 3px 0; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+.actions button { max-width: 100%; }
+.checks { margin-top: 8px; }
+@container (max-width: 760px) {
+  .grid > .primaryPanel, .grid > .side { grid-column: span 12; }
+}
+@container (max-width: 620px) {
+  .workspace .row { grid-template-columns: minmax(0, 1fr); }
+  .help { grid-column: 1; }
+}
+@container (max-width: 340px) {
+  .workspace dl > div { grid-template-columns: minmax(0, 1fr); gap: 3px; }
+}

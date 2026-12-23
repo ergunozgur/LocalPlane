@@ -6,7 +6,7 @@
  * local search all agree, without issuing another unit-inventory request.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {
   MemoryRouter,
@@ -18,7 +18,7 @@ import {
 import { SystemList } from './SystemList';
 import { BACKEND, stubBackend, urlOf } from '@/test/backend';
 import { refreshAll } from '@/hooks/useResource';
-import type { SystemdUnit, SystemdUnitList } from '@/api/types';
+import type { SystemdTimerFacts, SystemdUnit, SystemdUnitList } from '@/api/types';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -59,6 +59,7 @@ function renderAt(path: string, overrides: Record<string, unknown> = {}): Return
     <MemoryRouter initialEntries={[path]}>
       <Routes>
         <Route path="system" element={<SystemList />} />
+        <Route path="system/:id" element={null} />
       </Routes>
       <AddressProbe />
     </MemoryRouter>,
@@ -406,6 +407,446 @@ function observationPosts(fetchMock: ReturnType<typeof vi.fn<typeof fetch>>) {
   return fetchMock.mock.calls.filter(([input, init]) =>
     urlOf(input) === '/api/v1/systemd/observations/refresh' && init?.method === 'POST');
 }
+
+describe('stored socket overview', () => {
+  const target = unitOf('service', 'obj_worker', 'worker.service');
+  const trigger = {
+    kind: 'Triggers', group: 'activation', target_unit: target.canonical_id,
+    resolution: 'resolved', estate_state: 'current', canonical_target: null,
+    target_object_id: target.object_id, source: 'systemd.dbus',
+  };
+  const path = `/run/${'local-'.repeat(35)}queue.sock`;
+  const facts = {
+    listen: [
+      { kind: 'Stream', address: path },
+      { kind: 'Datagram', address: '[2001:db8::1]:4000' },
+      { kind: 'Stream', address: '[2001:db8::1]:4000' },
+    ],
+    accept: false, accepted: 0, connections: 0, refused: 0, result: 'success',
+    trigger_limit_interval_usec: null, trigger_limit_burst: null,
+  };
+
+  function socket(name: string, changes: Partial<SystemdUnit> = {}): SystemdUnit {
+    return {
+      ...unitOf('socket', `obj_${name}`, `${name}.socket`), service: null,
+      description: 'Queue transport', sub_state: 'listening',
+      relationships: [trigger], socket: facts, ...changes,
+    };
+  }
+
+  function show(units: SystemdUnit[], stale = false) {
+    const list = unitListWith(units, 'swp_1');
+    if (stale) list.last_sweep = { ...list.last_sweep!, freshness: 'stale' };
+    renderAt('/system?type=socket', { '/api/v1/systemd/units': list });
+    return screen.findByRole('list', { name: 'System sockets' });
+  }
+
+  function row(name: string) {
+    return screen.getByRole('link', { name: `${name}.socket` }).closest('li')!;
+  }
+
+  it('searches stored pairs only in Sockets and follows the exact trigger by keyboard without new reads', async () => {
+    const user = userEvent.setup();
+    const units = [socket('alpha'), socket('beta', { socket: null, active_state: 'inactive' }), target];
+    renderAt('/system', { '/api/v1/systemd/units': unitListWith(units, 'swp_1') });
+    await screen.findByRole('link', { name: 'alpha.socket' });
+    const reads = vi.mocked(fetch).mock.calls.length;
+    await user.type(screen.getByRole('searchbox'), '4000');
+    expectNoRow('alpha.socket');
+    sectionLink('Sockets').focus();
+    await user.keyboard('{Enter}');
+    expect(sectionLink('Sockets')).toHaveAttribute('aria-current', 'page');
+    expect(sectionLink('Units')).not.toHaveAttribute('aria-current');
+    expect(typeSelect()).toHaveValue('socket');
+    expectNoRow('beta.socket');
+    const alpha = row('alpha');
+    expect(alpha).toHaveTextContent(`Stream ${path}`);
+    expect(alpha).toHaveTextContent('Datagram [2001:db8::1]:4000');
+    expect(alpha).toHaveTextContent('Stream [2001:db8::1]:4000');
+    expect(alpha).toHaveTextContent('2026-08-27 21:47:01');
+    expect(alpha).toHaveTextContent('Latest inventory');
+    expect(alpha).not.toHaveTextContent('success');
+    const search = screen.getByRole('searchbox', { name: /listener/ });
+    for (const query of ['QUEUE.SOCK', 'datagram', 'alpha', 'transport']) {
+      await user.clear(search);
+      await user.type(search, query);
+      expectRow('alpha.socket');
+    }
+    expectRow('beta.socket');
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Active state' }), 'active');
+    expectNoRow('beta.socket');
+    expect(vi.mocked(fetch)).toHaveBeenCalledTimes(reads);
+    expect(observationPosts(vi.mocked(fetch))).toHaveLength(0);
+    await user.tab();
+    expect(screen.getByRole('link', { name: 'alpha.socket' })).toHaveFocus();
+    await user.tab();
+    expect(screen.getByRole('link', { name: 'worker.service' })).toHaveFocus();
+    await user.keyboard('{Enter}');
+    expect(screen.getByTestId('address')).toHaveTextContent('/system/obj_worker');
+  });
+
+  it('distinguishes missing and empty lists and does not invent a target from the socket name', async () => {
+    await show([
+      socket('worker', { socket: null, relationships: [] }),
+      socket('empty', { socket: { ...facts, listen: [] }, relationships: [{ ...trigger, kind: 'TriggeredBy' }] }),
+      socket('partial', { socket: { ...facts, listen: [{ kind: '', address: '@abstract' }] },
+        observation: { ...unitTemplate().observation!, fidelity: 'partial', gaps: ['socket.Result'] } }),
+      socket('missing', { socket: { ...facts, listen: null }, observation: null }),
+      target,
+    ]);
+    expect(within(row('worker')).getAllByText('Unknown')).toHaveLength(2);
+    expect(row('worker')).toHaveTextContent('socket facts unavailable');
+    expect(row('empty')).toHaveTextContent('No entries recorded');
+    expect(row('empty')).not.toHaveTextContent('worker.service');
+    expect(row('partial')).toHaveTextContent('Unknown kind @abstract');
+    expect(row('partial')).toHaveTextContent('partial facts');
+    expect(row('missing')).toHaveTextContent('Time unknown');
+    expect(row('missing')).toHaveTextContent('Observation unknown');
+  });
+
+  it('links a resolved alias only when the name uniquely belongs to that canonical ID', async () => {
+    const via = (name: string) => socket(name, { relationships: [{
+      ...trigger, target_unit: `${name}.service`, canonical_target: target.canonical_id,
+    }] });
+    await show([
+      via('alias'), via('shared'), via('missing'),
+      { ...target, names: [target.canonical_id, 'alias.service', 'shared.service'] },
+      { ...unitOf('service', 'obj_other', 'other.service'), names: ['other.service', 'shared.service'] },
+    ]);
+    expect(screen.getByRole('link', { name: target.canonical_id })).toHaveAttribute('href', '/system/obj_worker');
+    expect(row('alias')).toHaveTextContent('Via alias.service');
+    expect(row('shared')).toHaveTextContent('Match unverified');
+    expect(row('missing')).toHaveTextContent('Match unverified');
+  });
+
+  it('keeps multiple, conflicting, historical and self references out of target links', async () => {
+    await show([
+      socket('multi', { relationships: [trigger, { ...trigger, target_unit: 'other.service' }] }),
+      socket('alias', { relationships: [{ ...trigger, canonical_target: 'other.service' }] }),
+      socket('wrong', { relationships: [{ ...trigger, target_object_id: 'obj_other' }] }),
+      socket('past', { relationships: [{ ...trigger, estate_state: 'not_observed', resolution: 'referenced' }] }),
+      socket('self', { relationships: [{ ...trigger, target_unit: 'self.socket', target_object_id: 'obj_self' }] }),
+      target, unitOf('service', 'obj_other', 'other.service'),
+    ]);
+    expect(row('multi')).toHaveTextContent('Multiple targets recorded');
+    expect(row('multi')).toHaveTextContent('other.service');
+    expect(row('past')).toHaveTextContent('Not observed');
+    expect(row('alias')).toHaveTextContent('Match unverified');
+    expectNoRow('worker.service');
+    expectNoRow('other.service');
+    expect(within(row('self')).getAllByRole('link')).toHaveLength(1);
+  });
+
+  it.each([
+    { targets: [target, unitOf('service', 'another', target.canonical_id)] },
+    { targets: [target, unitOf('service', target.object_id, 'other.service')] },
+    { targets: [{ ...target, observed_in_latest_sweep: false }] },
+    { targets: [{ ...target, observation: { ...target.observation!, freshness: 'stale' as const } }] },
+    { targets: [] },
+  ])('does not join an absent, ambiguous or non-current target %#', async ({ targets }) => {
+    await show([socket('source'), ...targets]);
+    expectNoRow('worker.service');
+    expect(row('source')).toHaveTextContent('worker.service');
+  });
+
+  it('keeps listener text but withholds links for stale, retained, unknown and targeted facts', async () => {
+    const observation = unitTemplate().observation!;
+    await show([
+      socket('old', { observation: { ...observation, freshness: 'stale' } }),
+      socket('retained', { observed_in_latest_sweep: false }),
+      socket('unknown', { observed_in_latest_sweep: null }),
+      socket('different', { observation: { ...observation, sweep_id: 'other' } }),
+      target,
+    ]);
+    expect(row('old')).toHaveTextContent('stale facts');
+    expect(row('retained')).toHaveTextContent(path);
+    expect(row('retained')).toHaveTextContent('Retained · not seen');
+    expect(row('unknown')).toHaveTextContent('Membership unknown');
+    expect(row('different')).toHaveTextContent('Different observation');
+    expectNoRow('worker.service');
+  });
+
+  it('does not promote a fresh row over stale inventory', async () => {
+    await show([socket('source'), target], true);
+    expect(row('source')).toHaveTextContent('Stale inventory');
+    expectNoRow('worker.service');
+  });
+});
+
+describe('stored timer overview', () => {
+  const morning = Date.parse('2099-04-02T06:30:00Z') * 1000;
+  const target = unitOf('service', 'obj_clean', 'clean.service');
+  const trigger = {
+    kind: 'Triggers', group: 'activation', target_unit: target.canonical_id,
+    resolution: 'resolved', estate_state: 'current', canonical_target: null,
+    target_object_id: target.object_id, source: 'systemd.dbus',
+  };
+
+  function timer(name: string, facts: Partial<SystemdTimerFacts> = {}): SystemdUnit {
+    return {
+      ...unitOf('timer', `obj_${name}`, `${name}.timer`),
+      description: `Run ${name}`, service: null, sub_state: 'waiting',
+      relationships: [trigger],
+      timer: {
+        unit: target.canonical_id, next_elapse_usec_realtime: morning,
+        last_trigger_usec: Date.parse('2025-03-01T22:15:44Z') * 1000,
+        next_elapse_usec_monotonic: null, last_trigger_usec_monotonic: null,
+        persistent: null, randomized_delay_usec: null, fixed_random_delay: null,
+        accuracy_usec: null, result: 'success', ...facts,
+      },
+    };
+  }
+
+  function show(units: SystemdUnit[], overrides: Partial<SystemdUnitList> = {}) {
+    renderAt('/system?type=timer', {
+      '/api/v1/systemd/units': { ...unitListWith(units, 'swp_1'), ...overrides },
+    });
+  }
+
+  function row(name: string) {
+    return screen.getByRole('link', { name: `${name}.timer` }).closest('li')!;
+  }
+
+  function timerRows() {
+    return within(screen.getByRole('list', { name: /System timers/ })).getAllByRole('listitem');
+  }
+
+  it('surfaces a failed target alongside an active timer without reading service detail or logs', async () => {
+    show([timer('nightly'), {
+      ...target, active_state: 'failed', sub_state: 'failed',
+      observation: { ...target.observation!, observation_id: 'obs_clean' },
+      service: { ...target.service!, result: 'exit-code' },
+    }]);
+    await screen.findByRole('link', { name: 'nightly.timer' });
+    expect(row('nightly')).toHaveTextContent('active');
+    expect(row('nightly')).toHaveTextContent('failed');
+    expect(row('nightly')).toHaveTextContent('result: exit-code');
+    expect(within(row('nightly')).getByRole('link', { name: 'clean.service' }))
+      .toHaveAttribute('href', '/system/obj_clean?fromTimer=obj_nightly');
+    expect(vi.mocked(fetch).mock.calls.some(([input]) => urlOf(input).includes('/units/'))).toBe(false);
+  });
+
+  it('follows a uniquely owned alias to the canonical target', async () => {
+    const alias = 'also-clean.service';
+    const aliased = { ...timer('alias', { unit: alias }), relationships: [
+      { ...trigger, target_unit: alias, canonical_target: target.canonical_id },
+    ] };
+    show([aliased, { ...target, names: [alias] }, {
+      ...target, canonical_id: 'retired.service', object_id: 'old', names: [alias],
+      observed_in_latest_sweep: false, observation: { ...target.observation!, sweep_id: 'old_sweep' },
+    }]);
+    expect(await screen.findByRole('link', { name: target.canonical_id }))
+      .toHaveAttribute('href', '/system/obj_clean?fromTimer=obj_alias');
+  });
+
+  it('shows a missing unit file separately from an inactive target and its reported result', async () => {
+    show([timer('missing'), {
+      ...target, load_state: 'not-found', active_state: 'inactive', sub_state: 'dead',
+      service: { ...target.service!, type: 'oneshot', result: 'success' },
+    }]);
+    await screen.findByRole('link', { name: 'missing.timer' });
+    expect(row('missing')).toHaveTextContent('not found');
+    expect(row('missing')).toHaveTextContent('inactive');
+    expect(row('missing')).toHaveTextContent('result: success');
+  });
+
+  it.each(['alias', 'object ID'])('suppresses results when another unit claims the target %s', async (conflict) => {
+    show([timer('alias'), target, {
+      ...target, canonical_id: 'other.service', object_id: conflict === 'alias' ? 'other' : target.object_id,
+      names: conflict === 'alias' ? [target.canonical_id] : null,
+    }]);
+    await screen.findByRole('link', { name: 'alias.timer' });
+    expect(row('alias')).toHaveTextContent('identity ambiguous');
+    expect(row('alias')).not.toHaveTextContent('result:');
+    expect(within(row('alias')).getAllByRole('link')).toHaveLength(1);
+  });
+
+  it('opens the timer filter by keyboard, orders wall times and follows only the matching target', async () => {
+    const user = userEvent.setup();
+    const list = unitListWith([
+      timer('later', { next_elapse_usec_realtime: morning + 3_600_000_000, unit: 'missing.service' }),
+      unitOf('service', 'obj_similar', 'cleaner.service'), target,
+      timer('first'), { ...timer('off'), active_state: 'inactive' },
+    ], 'swp_1');
+    renderAt('/system', { '/api/v1/systemd/units': list });
+    await screen.findByRole('link', { name: 'cleaner.service' });
+    const reads = vi.mocked(fetch).mock.calls.length;
+    sectionLink('Timers').focus();
+    await user.keyboard('{Enter}');
+    expect(typeSelect()).toHaveValue('timer');
+    expect(sectionLink('Timers')).toHaveAttribute('aria-current', 'page');
+    expect(sectionLink('Units')).not.toHaveAttribute('aria-current');
+    expect(screen.getByText('Next known at read: 2')).toBeVisible();
+    expect(timerRows()).toEqual([row('first'), row('later'), row('off')]);
+    expect(row('first')).toHaveTextContent('2099-04-02 06:30:00');
+    expect(row('first')).toHaveTextContent('2025-03-01 22:15:44');
+    expect(row('first')).not.toHaveTextContent('success');
+    expect(row('later')).toHaveTextContent('missing.service');
+    expect(row('off')).toHaveTextContent('Snapshot only');
+    expectNoRow('cleaner.service');
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Active state' }), 'active');
+    expectNoRow('off.timer');
+    await user.type(screen.getByRole('searchbox'), 'run first');
+    expectNoRow('later.timer');
+    expect(row('first')).toHaveTextContent('Run first');
+    expect(screen.getByText('Next known at read: 1')).toBeVisible();
+    expect(vi.mocked(fetch)).toHaveBeenCalledTimes(reads);
+    const link = screen.getByRole('link', { name: 'first.timer' });
+    expect(link).toHaveAttribute('href', '/system/obj_first');
+    link.focus();
+    await user.tab();
+    expect(screen.getByRole('link', { name: 'clean.service' })).toHaveFocus();
+    await user.keyboard('{Enter}');
+    expect(screen.getByTestId('address')).toHaveTextContent('/system/obj_clean');
+  });
+
+  it('keeps missing, sentinel and monotonic-only times distinct from real wall clocks', async () => {
+    const infinity = Number('18446744073709551615');
+    show([
+      { ...timer('empty'), timer: null, relationships: [] },
+      timer('invalid', { next_elapse_usec_realtime: infinity, last_trigger_usec: -1,
+        next_elapse_usec_monotonic: infinity, last_trigger_usec_monotonic: 0 }),
+      timer('mono', { next_elapse_usec_realtime: 0, last_trigger_usec: null,
+        next_elapse_usec_monotonic: morning, last_trigger_usec_monotonic: 12345 }),
+      timer('past', { next_elapse_usec_realtime: Date.parse('2024-01-03T11:00:00Z') * 1000 }),
+    ]);
+    expect(await screen.findByText('Next known at read: 0')).toBeVisible();
+    expect(within(row('empty')).getByRole('img', { name: 'Target unit unknown' })).toBeVisible();
+    expect(within(row('invalid')).getAllByText('Unknown')).toHaveLength(2);
+    expect(within(row('mono')).getAllByText('Monotonic only')).toHaveLength(2);
+    expect(row('past')).toHaveTextContent('2024-01-03 11:00:00');
+    expect(row('past')).toHaveTextContent('Past at read');
+    expect(screen.getByRole('list', { name: /System timers/ })).not.toHaveTextContent(/1970|2099|Invalid Date|never fired/);
+  });
+
+  it('separates active latest sightings from stale, retained, ambiguous and targeted observations', async () => {
+    const observation = unitTemplate().observation!;
+    const units = [
+      { ...timer('old'), observation: { ...observation, freshness: 'stale' as const } },
+      { ...timer('retained'), observed_in_latest_sweep: false },
+      { ...timer('ambiguous'), observed_in_latest_sweep: null },
+      { ...timer('targeted'), observation: { ...observation, sweep_id: 'targeted' } },
+      { ...timer('unknown'), observation: null },
+      { ...timer('state'), active_state: null },
+      { ...timer('seen', { next_elapse_usec_realtime: morning + 1000 }),
+        observation: { ...observation, fidelity: 'partial', gaps: ['timer.Result'] } },
+      target,
+    ];
+    show(units, { last_sweep: { ...unitListWith(units, 'swp_1').last_sweep!, status: 'partial' } });
+    expect(await screen.findByText('Next known at read: 1')).toBeVisible();
+    expect(timerRows()[0]).toBe(row('seen'));
+    expect(row('seen')).toHaveTextContent('partial facts');
+    expect(row('old')).toHaveTextContent('stale');
+    expect(row('retained')).toHaveTextContent('Retained');
+    expect(row('ambiguous')).toHaveTextContent('Membership unknown');
+    expect(row('targeted')).toHaveTextContent('Different observation');
+    expect(row('unknown')).toHaveTextContent('Observation unknown');
+    expect(screen.getAllByText('Snapshot only')).toHaveLength(6);
+    // Unknown runtime state does not erase an independently resolved relationship.
+    expect(screen.getAllByRole('link', { name: 'clean.service' }).map((link) => link.closest('li')))
+      .toEqual([row('seen'), row('state')]);
+  });
+
+  it.each(['stale', 'never_observed', null] as const)('does not promote current rows over %s inventory', async (freshness) => {
+    const units = [timer('active'), target];
+    show(units, { last_sweep: freshness ? { ...unitListWith(units, 'swp_1').last_sweep!, freshness } : null });
+    expect(await screen.findByText('Next known at read: 0')).toBeVisible();
+    expect(row('active')).toHaveTextContent('Snapshot only');
+    expectNoRow('clean.service');
+  });
+
+  it('preserves microseconds at inventory completion when the browser clock lags', async () => {
+    const units = [
+      timer('elapsed', { next_elapse_usec_realtime: morning + 500 }),
+      timer('next', { next_elapse_usec_realtime: morning + 901 }),
+    ];
+    show(units, {
+      last_sweep: { ...unitListWith(units, 'swp_1').last_sweep!, completed_at: '2099-04-02T06:30:00.000900Z' },
+    });
+    expect(await screen.findByText('Next known at read: 1')).toBeVisible();
+    expect(row('elapsed')).toHaveTextContent('Past at read');
+    expect(timerRows()[0]).toBe(row('next'));
+  });
+
+  it('keeps an unambiguous reported activation name when timer facts are missing', async () => {
+    show([
+      { ...timer('partial'), timer: null },
+      { ...timer('multiple', { unit: null }), relationships: [trigger, { ...trigger, target_unit: 'other.service' }] },
+      target,
+    ]);
+    expect(await screen.findByText('clean.service')).toBeVisible();
+    expect(row('partial')).toHaveTextContent('timer facts unavailable');
+    expect(row('partial')).toHaveTextContent('Match unverified');
+    expectNoRow('clean.service');
+    expect(within(row('multiple')).getByRole('img', { name: 'Target unit unknown' })).toBeVisible();
+  });
+
+  it('keeps conflicting, historical and merely similar targets as text', async () => {
+    show([
+      { ...timer('conflict'), relationships: [trigger, { ...trigger, target_object_id: 'other' }] },
+      { ...timer('history'), relationships: [{ ...trigger, resolution: 'referenced', estate_state: 'not_observed' }] },
+      timer('similar', { unit: 'Clean.service' }),
+      { ...timer('wrong'), relationships: [{ ...trigger, target_object_id: 'other' }] },
+      target,
+    ]);
+    await screen.findByText('Next known at read: 4');
+    expect(screen.getAllByText('clean.service')).toHaveLength(3);
+    expect(row('history')).toHaveTextContent('Not observed');
+    expectNoRow('clean.service');
+    expectNoRow('Clean.service');
+  });
+
+  it('does not link a duplicated canonical name, even if only one object ID matches', async () => {
+    show([timer('duplicate'), target, { ...target, object_id: 'other' }]);
+    expect(await screen.findByText('clean.service')).toBeVisible();
+    expectNoRow('clean.service');
+  });
+
+  it('keeps labels beside each value and long identifiers intact for the stacked layout', async () => {
+    const name = 'weekly-backup@' + 'tenant-'.repeat(20);
+    const unit = `${name}.service`;
+    show([{ ...timer(name, { unit, next_elapse_usec_realtime: null }), active_state: 'inactive' }]);
+    await screen.findByText('Next known at read: 0');
+    const item = row(name);
+    expect(item).toHaveTextContent('inactive');
+    expect(within(item).getByText(unit)).toBeVisible();
+    expect(Array.from(item.querySelectorAll('dt'), (dt) => dt.textContent)).toEqual([
+      'Timer', 'Next (UTC)', 'Last trigger (UTC)', 'Target unit', 'Observation',
+    ]);
+    expect(item.querySelectorAll('dt + dd')).toHaveLength(5);
+  });
+
+  it('retains the earlier snapshot on failed reread and updates from stored records without a second POST', async () => {
+    const before = unitListWith([timer('before')], 'swp_1');
+    const after = unitListWith([timer('after', { next_elapse_usec_realtime: null })], 'swp_2');
+    let reads = 0;
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const path = urlOf(input);
+      if (path === '/api/v1/systemd/observations/refresh') {
+        return response({ sweep_id: 'swp_2', status: 'ok', unit_count: 1, issues: [], provider_version: '1' });
+      }
+      if (path === '/api/v1/systemd/units') {
+        reads++;
+        if (reads === 2) return response({ error: { code: 'busy', message: 'busy', detail: {} } }, 503);
+        return response(reads === 1 ? before : after);
+      }
+      return response(BACKEND[path]);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<MemoryRouter initialEntries={['/system?type=timer']}><SystemList /></MemoryRouter>);
+    await screen.findByText('Next known at read: 1');
+    fireEvent.click(screen.getByRole('button', { name: 'Observe units' }));
+    await screen.findByText(/responded, but stored records could not be re-read/);
+    expectRow('before.timer');
+    expect(screen.getByText(/prior stored records remain visible/)).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Re-read stored records' }));
+    await screen.findByText('Next known at read: 0');
+    expectRow('after.timer');
+    expectNoRow('before.timer');
+    expect(unitReads(fetchMock)).toHaveLength(3);
+    expect(observationPosts(fetchMock)).toHaveLength(1);
+  });
+});
 
 describe('explicit systemd observation', () => {
   it.each(['pending', 'failed'] as const)('reports no retained records with a cold %s first GET and recovers with GET only', async (initial) => {

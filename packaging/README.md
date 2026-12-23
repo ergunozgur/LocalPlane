@@ -31,8 +31,19 @@ Each result contains:
   metadata, copied only after checking their installed RECORD hashes;
 - `console`: compiled same-origin assets, excluding source maps;
 - `bin`: launchers bound to their own immutable release directory;
-- `packaging`: two service templates and the dependency constraints;
+- `packaging`: two service templates, dependency constraints and an inert
+  `restart.rules.example` (never loaded or installed as policy by LocalPlane);
+- `docs`: [installation](../docs/installation.md), [maintenance](../docs/maintenance-and-update.md),
+  [connectivity](../docs/connectivity.md), [Wi-Fi join planning](../docs/wifi-join-plan.md),
+  [operator decisions](../docs/operator-decision-api.md) and [optional restart setup](../docs/service-restart.md);
+- `scripts/check_restart_policy.py`: non-executable administrator diagnostic,
+  not a launcher, automatic preflight or runtime dependency;
+- `LICENSE`: the LocalPlane licence;
 - `release.json`: component/source/dependency hashes and build identity.
+
+The builder does not copy the repository's `NOTICE` file. It contains the
+third-party font notices and licence text. Before redistributing a console
+build, check that the required notices and licences accompany the fonts.
 
 No development server, editable checkout, build environment or Node runtime is
 needed by the resulting services. Installed code is root-owned and separate from

@@ -33,8 +33,23 @@ export const endpoints = {
 
   /* -------------------------------------------------------------------------- network */
   interfaces: (o?: Opts) => request<T.NetworkInterfaceList>('/network/interfaces', o),
+  traffic: (o?: Opts) => request<T.TrafficHistory>('/network/traffic', o),
+  observeNeighbours: (id: string, body: T.NeighbourRequest, o?: Opts) =>
+    request<T.NeighbourObservation>(`/network/interfaces/${encodeURIComponent(id)}/neighbours`,
+      { ...o, method: 'POST', body, timeoutMs: 8_000 }),
+  observeRadio: (id: string, body: T.RadioRequest) =>
+    request<T.RadioObservation>(`/network/interfaces/${encodeURIComponent(id)}/radio`, { method: 'POST', body, timeoutMs: 20_000 }),
   connectivity: (id: string, o?: Opts) =>
     request<T.ConnectivitySnapshot>(`/network/interfaces/${encodeURIComponent(id)}/connectivity`, o),
+  previewNetworkProfile: (id: string, body: T.ProfileDraft) =>
+    request<T.ProfilePlan>(`/network/interfaces/${encodeURIComponent(id)}/connectivity/profile/preview`, { method: 'POST', body }),
+  planProfile: (id: string, body: T.ProfileDraft) =>
+    request<T.ProfileStatus>(`/network/interfaces/${encodeURIComponent(id)}/connectivity/profile/plan`, { method: 'POST', body }),
+  profileStatus: (id: string) => request<T.ProfileStatus>(`/runs/${encodeURIComponent(id)}/profile-status`),
+  applyProfile: (id: string, body: T.ProfileDecision) =>
+    request<T.ProfileStatus>(`/runs/${encodeURIComponent(id)}/profile-apply`, { method: 'POST', body, timeoutMs: 20000 }),
+  keepProfile: (id: string, body: T.ProfileKeep) =>
+    request<T.ProfileStatus>(`/runs/${encodeURIComponent(id)}/profile-keep`, { method: 'POST', body, timeoutMs: 15000 }),
   observeConnectivity: (id: string) =>
     request<T.ConnectivitySnapshot>(`/network/interfaces/${encodeURIComponent(id)}/connectivity/observations/refresh`, { method: 'POST' }),
   connectivityRoute: (id: string, body: T.RouteRequest) =>
@@ -94,6 +109,10 @@ export const endpoints = {
       ...o,
       method: 'POST',
     }),
+  containerEvidence: (id: string, body: T.EvidenceRequest, o?: Opts) =>
+    request<T.WorkloadEvidence>(`/docker/containers/${encodeURIComponent(id)}/evidence`, {
+      ...o, method: 'POST', body, headers: { 'cache-control': 'no-store' },
+    }),
   /** Container logs, bounded by the backend's own line and byte limits. */
   containerLogs: (id: string, tail: number, o?: Opts) =>
     request<T.ContainerLogs>(`/docker/containers/${encodeURIComponent(id)}/logs`, {
@@ -104,10 +123,16 @@ export const endpoints = {
 
   /* ----------------------------------------------------------- management path & sweeps */
   managementPath: (o?: Opts) => request<T.ManagementPath>('/management-path', o),
+  observeManagementPath: () =>
+    request<T.ManagementPathObservation>('/management-path/observations/refresh', { method: 'POST' }),
   sweeps: (limit?: number, o?: Opts) =>
     request<T.SweepList>('/observations/sweeps', { ...o, ...(limit ? { query: { limit } } : {}) }),
 
   /* ---------------------------------------------------------------- runs, changes, findings */
+  runHistory: (query: T.RunHistoryQuery, o?: Opts) =>
+    request<T.RunHistory>('/history/runs', { ...o, query }),
+  changeHistory: (query: T.ChangeHistoryQuery, o?: Opts) =>
+    request<T.ChangeHistory>('/history/changes', { ...o, query }),
   runs: (params?: { state?: string; object_id?: string; limit?: number }, o?: Opts) =>
     request<T.RunList>('/runs', { ...o, ...(params ? { query: params } : {}) }),
   createServiceRun: (operation: T.SystemdServiceOperation) =>

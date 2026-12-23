@@ -5,7 +5,7 @@
  * domain state must never become the same thing.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ApiError, request } from './client';
+import { ApiError, request, setAuthenticationFailureHandler } from './client';
 
 function respond(body: unknown, init: { status?: number; text?: string } = {}): void {
   const status = init.status ?? 200;
@@ -17,6 +17,7 @@ function respond(body: unknown, init: { status?: number; text?: string } = {}): 
 }
 
 afterEach(() => {
+  setAuthenticationFailureHandler(null);
   vi.unstubAllGlobals();
 });
 
@@ -47,6 +48,33 @@ describe('successful reads', () => {
 });
 
 describe('backend errors', () => {
+  it.each([
+    ['/status', 401, 1],
+    ['/session', 401, 0],
+    ['/status', 403, 0],
+    ['/status', 200, 0],
+  ] as const)('handles %s HTTP %i before a lost body', async (path, status, notifications) => {
+    const expire = vi.fn();
+    setAuthenticationFailureHandler(expire);
+    const response = new Response(null, { status });
+    const read = vi.spyOn(response, 'text').mockRejectedValue(new Error('body lost'));
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response));
+
+    await expect(request(path)).rejects.toMatchObject({
+      kind: 'unreachable', path, status, message: expect.stringContaining('delivery is unknown'),
+    });
+    expect(expire).toHaveBeenCalledTimes(notifications);
+    if (notifications) expect(expire).toHaveBeenCalledBefore(read);
+  });
+
+  it('notifies once for a readable refusal, regardless of the error code', async () => {
+    const expire = vi.fn();
+    setAuthenticationFailureHandler(expire);
+    respond({ error: { code: 'denied', message: 'Denied' } }, { status: 401 });
+    await expect(request('/status')).rejects.toMatchObject({ kind: 'backend', code: 'denied', status: 401 });
+    expect(expire).toHaveBeenCalledTimes(1);
+  });
+
   it('reads the structured envelope and keeps the stable code', async () => {
     respond({ error: { code: 'object_not_found', message: 'no such object', detail: { id: 'x' } } }, { status: 404 });
     const error = await request('/network/interfaces/x').catch((e: unknown) => e);

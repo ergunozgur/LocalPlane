@@ -1,43 +1,33 @@
-import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { endpoints } from '@/api/endpoints';
 import type { SystemdJournalResponse } from '@/api/types';
 import { Plate, PlateBody, PlateHead } from '@/components/primitives/Plate';
+import { ExcerptFilter } from './ExcerptFilter';
+import { useExcerptRead } from './useExcerptRead';
 import styles from './ServiceJournal.module.css';
 
 /** Ephemeral, consent-gated service evidence. Never move this response into shared resources. */
 export function ServiceJournal({ objectId, canonicalId }: { objectId: string; canonicalId: string }): JSX.Element {
-  const [result, setResult] = useState<SystemdJournalResponse | null>(null);
-  const [state, setState] = useState<'idle' | 'loading' | 'error'>('idle');
-  const controller = useRef<AbortController | null>(null);
-  useEffect(() => {
-    setResult(null);
-    setState('idle');
-    return () => { controller.current?.abort(); controller.current = null; };
-  }, [objectId, canonicalId]);
+  return <Journal key={JSON.stringify([objectId, canonicalId])} objectId={objectId} canonicalId={canonicalId} />;
+}
 
-  async function readJournal(): Promise<void> {
-    controller.current?.abort();
-    const request = new AbortController();
-    controller.current = request;
-    setResult(null);
-    setState('loading');
-    try {
-      const response: unknown = await endpoints.systemdJournal(objectId, { signal: request.signal });
-      if (request.signal.aborted || controller.current !== request) return;
+function Journal({ objectId, canonicalId }: { objectId: string; canonicalId: string }): JSX.Element {
+  const { data, failure, loading, read } = useExcerptRead<SystemdJournalResponse, SystemdJournalResponse>();
+
+  function readJournal(): void {
+    void read(async signal => {
+      const response: unknown = await endpoints.systemdJournal(objectId, { signal });
       if (!isJournalResponse(response, objectId, canonicalId)) {
-        setResult(null);
-        setState('error');
-        return;
+        return { failure: 'Journal evidence is unavailable: the response failed or did not match this service.' };
       }
-      setResult(response);
-      setState('idle');
-    } catch {
-      if (!request.signal.aborted && controller.current === request) {
-        setResult(null);
-        setState('error');
+      if (NEGATIVE_STATUSES.has(response.status)) {
+        // The journal endpoint also returns 'unavailable' for a refused agent peer.
+        const keepEarlier = response.canonical_id === canonicalId && response.coverage !== 'partial' &&
+          ['busy', 'timeout'].includes(response.status);
+        return { failure: response, keepEarlier };
       }
-    }
+      return { data: response };
+    });
   }
 
   return (
@@ -53,11 +43,23 @@ export function ServiceJournal({ objectId, canonicalId }: { objectId: string; ca
           To make an eligible change, open <Link to={`/system/${encodeURIComponent(objectId)}?tab=lifecycle`}>Lifecycle for {canonicalId}</Link>.
           Journal availability does not enable or block service actions.
         </p>
-        <button className={styles.read} type="button" disabled={state === 'loading'} onClick={() => void readJournal()}>
-          {state === 'loading' ? 'Reading journal…' : 'Acknowledge and read journal'}
+        <button className={styles.read} type="button" disabled={loading} onClick={readJournal}>
+          {loading ? 'Reading journal…' : 'Acknowledge and read journal'}
         </button>
-        {state === 'error' ? <p role="alert">Journal evidence is unavailable: the response failed or did not match this service.</p> : null}
-        {result ? <JournalResult result={result} /> : null}
+        {failure ? <div role="alert">{typeof failure === 'string' ? failure : <JournalMeta result={failure} />}</div> : null}
+        {data ? <section className={styles.result} aria-label="Journal result">
+          {loading || failure ? <strong role="status">Earlier result · {canonicalId}</strong> : null}
+          <JournalMeta result={data} />
+          {data.entries.length ? <ExcerptFilter rows={data.entries} field="priority">
+            {entries => <ol className={styles.entries} aria-label="Service journal entries" tabIndex={0}>
+              {entries.map((entry, index) => <li key={`${entry.timestamp ?? 'unknown'}-${index}`}>
+                <header>{entry.timestamp ?? 'Time unknown'} · priority {entry.priority ?? 'unknown'}</header>
+                <pre>{entry.message === null ? 'MESSAGE not supplied for this entry' : entry.message === '' ? 'Empty MESSAGE text' : entry.message}</pre>
+                <small>boot {entry.boot_id ?? 'unknown'} · invocation {entry.invocation_id ?? 'unknown'}</small>
+              </li>)}
+            </ol>}
+          </ExcerptFilter> : <p>No entries matched this service and range.</p>}
+        </section> : null}
       </PlateBody>
     </Plate>
   );
@@ -88,34 +90,29 @@ function isJournalResponse(value: unknown, objectId: string, canonicalId: string
   if (!validEntries) return false;
   // Failures may not have a canonical identity. They remain useful only as typed, message-free
   // states scoped to the requested object; no provider text is used as an error message.
-  if (NEGATIVE_STATUSES.has(response.status!)) return response.entries.length === 0;
+  if (NEGATIVE_STATUSES.has(response.status!)) {
+    return response.entries.length === 0 && (response.canonical_id === null || response.canonical_id === canonicalId);
+  }
   // Messages are sensitive: only a successful exact canonical match may display them.
   if (response.canonical_id !== canonicalId) return false;
-  if (response.status === 'empty') return response.coverage === 'complete' && response.entries.length === 0;
+  if (response.status === 'empty') return response.coverage === 'complete' && !response.truncated && response.entries.length === 0;
   return response.status === 'ok' && response.entries.length > 0;
 }
 
-function JournalResult({ result }: { result: SystemdJournalResponse }): JSX.Element {
+function JournalMeta({ result }: { result: SystemdJournalResponse }): JSX.Element {
   const statusText: Record<string, string> = {
     ok: 'Entries returned', empty: 'No matching entries in this range', denied: 'Access denied',
     unavailable: 'Journal unavailable', unsupported: 'Journal access unsupported', timeout: 'Collection timed out',
     busy: 'Journal reader busy', identity_changed: 'Service identity changed; evidence withheld', malformed: 'Journal response was malformed',
   };
   return (
-    <section className={styles.result} aria-label="Journal result">
-      <p className={styles.meta}>{statusText[result.status] ?? 'Journal status unknown'} · retrieved {result.retrieved_at || 'time unavailable'} · {result.since || 'range unavailable'} · current boot {result.boot_id ?? 'unknown'}</p>
+    <>
+      <p className={styles.meta}>{statusText[result.status] ?? 'Journal status unknown'} · retrieved {result.retrieved_at || 'time unavailable'} · since {result.since || 'range unavailable'} · boot at read {result.boot_id ?? 'unknown'}</p>
       {result.coverage === 'complete' ? <p className={styles.coverage}>Coverage complete within the declared journal-file query and fixed bounds only; this is not a frozen or all-history view.</p> : null}
       {result.coverage === 'partial' ? <p className={styles.partial} role="status">Partial journal-file access: matching messages may be omitted from files the agent cannot read.</p> : null}
       {result.coverage === 'unknown' ? <p className={styles.partial} role="status">Journal-file coverage is unknown; these results may be incomplete.</p> : null}
       {result.truncated ? <p role="status">Results are truncated by the fixed collection limits.</p> : null}
       {result.gaps?.length ? <ul>{result.gaps.map((gap, index) => <li key={`${index}-${gap}`}>{gap}</li>)}</ul> : null}
-      {result.entries.length ? <ol className={styles.entries} aria-label="Service journal entries">
-        {result.entries.map((entry, index) => <li key={`${entry.timestamp ?? 'unknown'}-${index}`}>
-          <header>{entry.timestamp ?? 'Time unknown'} · priority {entry.priority ?? 'unknown'}</header>
-          <pre>{entry.message === null ? 'MESSAGE not supplied for this entry' : entry.message === '' ? 'Empty MESSAGE text' : entry.message}</pre>
-          <small>boot {entry.boot_id ?? 'unknown'} · invocation {entry.invocation_id ?? 'unknown'}</small>
-        </li>)}
-      </ol> : result.status === 'empty' ? <p>No entries matched this service and range.</p> : null}
-    </section>
+    </>
   );
 }

@@ -1,7 +1,7 @@
 """The agent's dependency surface is part of its contract.
 
-The unprivileged agent permits Jeepney only in the named systemd, NetworkManager and
-resolved providers. Protocol, IPC and logging remain standard-library-only, and the
+The agent permits Jeepney only in systemd, connectivity_nm, profile_nm,
+connectivity_resolved and radio. Protocol, IPC and logging remain standard-library-only, and the
 privileged helper has the stricter zero-third-party rule. These are checked rather than
 remembered.
 """
@@ -59,7 +59,11 @@ def test_only_named_providers_import_the_agents_one_third_party_dependency():
             for name in _top_level_imports(path)
             if name != "localplane" and name not in sys.stdlib_module_names
         }
-        allowed = {"jeepney"} if path in {SYSTEMD_PROVIDER, PACKAGE_ROOT / "agent/providers/connectivity_nm.py", PACKAGE_ROOT / "agent/providers/connectivity_resolved.py"} else set()
+        allowed = {"jeepney"} if path in {
+            SYSTEMD_PROVIDER, PACKAGE_ROOT / "agent/providers/connectivity_nm.py",
+            PACKAGE_ROOT / "agent/providers/profile_nm.py",
+            PACKAGE_ROOT / "agent/providers/connectivity_resolved.py", PACKAGE_ROOT / "agent/providers/radio.py",
+        } else set()
         third_party -= allowed
         if third_party:
             offenders[str(path.relative_to(PACKAGE_ROOT))] = third_party
@@ -70,7 +74,9 @@ def test_only_named_providers_import_the_agents_one_third_party_dependency():
         for path in _module_files()
         if "jeepney" in _top_level_imports(path)
     }
-    assert jeepney_importers == {"agent/providers/systemd.py", "agent/providers/connectivity_nm.py", "agent/providers/connectivity_resolved.py"}
+    assert jeepney_importers == {"agent/providers/systemd.py", "agent/providers/connectivity_nm.py",
+                                 "agent/providers/profile_nm.py",
+                                 "agent/providers/connectivity_resolved.py", "agent/providers/radio.py"}
 
 
 def test_protocol_ipc_log_and_helper_remain_stdlib_only():

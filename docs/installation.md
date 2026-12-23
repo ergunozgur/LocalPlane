@@ -1,6 +1,6 @@
 # Versioned installation
 
-[Overview](../README.md) · [Maintenance and recovery](maintenance-and-update.md)
+[Release bundles](../packaging/README.md) · [Maintenance and recovery](maintenance-and-update.md)
 
 This is the pre-release installation contract, not a production-readiness claim.
 Installation requires a verified, platform-matching bundle containing `release.json`,
@@ -46,7 +46,12 @@ The normal layout is:
 | `/var/lib/localplane` | dedicated service identity; database and master credential |
 | `/var/lib/localplane/maintenance` | shared external fence, never restored from backup |
 | `/var/lib/localplane/backups`, `displaced` | protected local recovery state, mode 0700 |
-| `/run/localplane` | private runtime socket directory, prepared by the reviewed units |
+| `/run/localplane` | private runtime directory for the agent socket and backend SQLite temporary files |
+
+The backend unit sets `SQLITE_TMPDIR` to its existing 0700 runtime directory
+before Python starts. SQLite may need writable temporary storage even during
+schema migration. Keep the setting out of the shared environment file and
+leave `ProtectSystem=strict` and the writable-path limits intact.
 
 Use a dedicated non-login account and group, with no added Docker, sudo, helper or
 PolicyKit authority. Both ordinary services may use that identity. Root-owned code
@@ -151,7 +156,8 @@ installation needs distinct account/unit/path/socket names and an unused port;
 never reuse another installation's state or authentication material.
 
 Sign in over direct same-origin HTTPS with the private master credential. Visit a
-deep link and Settings → Installation. Compare the backend's own build, the live
+deep link, then choose **Settings → Installation → Read installation diagnostics**.
+Compare the backend's own build, the live
 agent's own build, loaded console digest and applied schema with `release.json`.
 Unknown, recorded or unreachable evidence is not a successful runtime comparison.
 Exercise protected API access and review actual provider refusals without granting
@@ -190,11 +196,13 @@ if getent passwd localplane >/dev/null || getent group localplane >/dev/null; th
   echo 'Existing identity: stop and review the existing installation' >&2
   exit 1
 fi
-for path in /opt/localplane /etc/localplane /var/lib/localplane /run/localplane; do
-  test ! -e "$path" && test ! -L "$path"
+for path in /opt/localplane /etc/localplane /var/lib/localplane /run/localplane \
+  /etc/systemd/system/localplane-agent.service /etc/systemd/system/localplane-backend.service; do
+  if test -e "$path" || test -L "$path"; then
+    echo "Existing path: stop and review $path" >&2
+    exit 1
+  fi
 done
-test ! -e /etc/systemd/system/localplane-agent.service
-test ! -e /etc/systemd/system/localplane-backend.service
 BUILD_ID=$(python3 -c 'import json,re,sys; b=json.load(open(sys.argv[1]))["build_id"]; assert re.fullmatch("sha256:[0-9a-f]{64}",b); print(b)' "$BUNDLE/release.json")
 RELEASE=/opt/localplane/releases/${BUILD_ID#sha256:}
 groupadd --system localplane
@@ -255,6 +263,8 @@ declarations and `RuntimeDirectoryPreserve=yes`, `Restart=no`, all supplied
 `ProtectSystem`, `ProtectHome`, kernel/control-group protections and writable-path
 limits. It adds no `Requires` or alternative weaker unit. Do not enable a helper,
 Docker-group access, PolicyKit rule or firewall exception alongside the templates.
+For a separate, optional administrator decision **after** ordinary installation,
+see [one-service restart authorization and connection observation](service-restart.md).
 
 ```sh
 python3 - "$RELEASE" <<'PY'

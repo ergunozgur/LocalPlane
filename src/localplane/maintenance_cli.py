@@ -104,11 +104,18 @@ def sha(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def read_json(path: Path) -> dict[str, Any]:
+def unique_members(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    members = dict(pairs)
+    if len(members) != len(pairs):
+        refuse("invalid_release", "Release metadata contains duplicate JSON keys")
+    return members
+
+
+def read_json(path: Path, *, unique_keys: bool = False) -> dict[str, Any]:
     regular(path)
     if path.stat().st_size > 4 * 1024 * 1024:
         refuse("metadata_too_large", "Metadata exceeds the supported bound")
-    value = json.loads(path.read_text())
+    value = json.loads(path.read_text(), object_pairs_hook=unique_members if unique_keys else None)
     if not isinstance(value, dict):
         refuse("invalid_metadata", "Metadata must be an object")
     return value
@@ -271,13 +278,35 @@ def command_lock(paths: dict[str, Path]) -> Iterator[None]:
         os.close(fd)
 
 
-def verify_release(root: Path, *, installed: bool = False) -> dict[str, Any]:
+MIGRATION_DIR = Path("src/localplane/backend/db/migrations")
+
+
+def screen_release_files(root: Path) -> None:
+    # Identity verification opens declared files before the full inventory check.
+    # Reject hard links and special files before that first read.
+    if not (root / "release.json").is_file():
+        refuse("invalid_release", "A release manifest is required")
+    pending = [root]
+    while pending:
+        # Unlike recursive globbing, iterdir propagates unreadable directories.
+        for path in pending.pop().iterdir():
+            if not stat.S_ISDIR(path.lstat().st_mode):
+                regular(path)
+            elif path.parent == root / MIGRATION_DIR and path.name.endswith(".sql"):
+                refuse("manifest_history_incomplete", "Expected a regular migration file")
+            else:
+                pending.append(path)
+
+
+def verify_release(root: Path, *, installed: bool = False, preflight: bool = False) -> dict[str, Any]:
     safe_path(root)
+    if preflight:
+        screen_release_files(root)
     _, identity = shared_modules()
     loaded = identity.load_build_identity(root / "release.json", process="inspection", inspect_only=True)
     if loaded.status != identity.INSPECTED:
         refuse("invalid_release", "Release identity verification failed: " + ",".join(loaded.reasons))
-    manifest = read_json(root / "release.json")
+    manifest = read_json(root / "release.json", unique_keys=preflight)
     actual = inventory(root)
     actual.pop("release.json", None)
     if actual != manifest["files"]:
@@ -374,13 +403,48 @@ def configuration(paths: dict[str, Path], *, body: bytes | None = None) -> tuple
     return env, body
 
 
-def current_release(paths: dict[str, Path]) -> tuple[Path, dict[str, Any]]:
+def current_release(paths: dict[str, Path], *, preflight: bool = False) -> tuple[Path, dict[str, Any]]:
     env, _ = configuration(paths)
     root = Path(env["LOCALPLANE_RELEASE_MANIFEST"]).parent
-    manifest = verify_release(root, installed=True)
+    manifest = verify_release(root, installed=True, preflight=preflight)
     if release_path(paths, manifest["build_id"]) != root:
         refuse("release_path_identity_mismatch", "Installed path must match its exact build identifier")
     return root, manifest
+
+
+def manifest_history(manifest: dict[str, Any], label: str) -> list[tuple[str, str]]:
+    """Compare every shipped migration, not just the entries the manifest chose to list."""
+    shipped = {Path(name).name: digest for name, digest in manifest["files"].items()
+               if name.endswith(".sql") and Path(name).parent == MIGRATION_DIR}
+    if (not shipped or shipped != manifest["migrations"]
+            or any(not re.fullmatch(r"[0-9]{4}_.+\.sql", name) for name in shipped)
+            or len({name[:4] for name in shipped}) != len(shipped)):
+        refuse("manifest_history_incomplete", f"{label} migration evidence is incomplete or ambiguous")
+    return sorted(shipped.items())
+
+
+def inspect_update(paths: dict[str, Path], bundle: Path) -> dict[str, Any]:
+    safe_path(bundle)
+    # Never let a bundle inventory cover configuration, credentials or runtime state.
+    root = bundle.resolve()
+    for key in ("etc", "var", "run"):
+        protected = paths[key].resolve()
+        if root.is_relative_to(protected) or protected.is_relative_to(root):
+            refuse("unsafe_path", "Bundle must be separate from configuration, data and runtime roots")
+    candidate = verify_release(bundle, preflight=True)
+    _, installed = current_release(paths, preflight=True)
+    before = manifest_history(installed, "Installed")
+    after = manifest_history(candidate, "Candidate")
+    if after[:len(before)] != before:
+        refuse("manifest_history_diverged", "Candidate removes, renames or changes installed migration history")
+    return {
+        "installed": {"version": installed["version"], "build_id": installed["build_id"]},
+        "candidate": {"version": candidate["version"], "build_id": candidate["build_id"]},
+        "same_build": installed["build_id"] == candidate["build_id"],
+        "manifest_history": "identical" if before == after else "append_only",
+        "added_migrations": [name for name, _ in after[len(before):]],
+        "database_compatibility": "not checked; manifest comparison does not establish update readiness",
+    }
 
 
 def schema(db: Path) -> dict[str, str]:
@@ -849,6 +913,8 @@ def execute(args: argparse.Namespace, paths: dict[str, Path]) -> dict[str, Any]:
         return {"plan": plan(getattr(args, "action", args.command))}
     if args.command in {"check", "status"}:
         return run_status(paths)  # Never opens DB/secret or creates a lock.
+    if args.command == "inspect-update":
+        return inspect_update(paths, Path(args.bundle))
     ctl = controller(paths)
     if args.command == "install" and empty_installation(paths):
         # Bootstrap code only, before genesis. Do not create a CLI lock here:
@@ -938,6 +1004,8 @@ def build_parser() -> argparse.ArgumentParser:
         sub.add_parser(command)
     sub.add_parser("plan").add_argument("action", choices=["initialize", "install", "open", "backup", "update", "revert", "restore", "accept"])
     sub.add_parser("install").add_argument("bundle")
+    inspect = sub.add_parser("inspect-update", help="Compare release manifests without opening the database")
+    inspect.add_argument("bundle", help="Absolute path to the unpacked release")
     for command in ("backup", "update", "revert", "restore", "accept"):
         p = sub.add_parser(command)
         p.add_argument("--window", required=True, help="Exact active external window identifier")

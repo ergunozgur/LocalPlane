@@ -172,8 +172,26 @@ def open_database(path: str | Path, migrations_dir: Path | None = None) -> Datab
     connection.execute("PRAGMA synchronous=FULL")
 
     database = Database(connection, path)
-    apply_migrations(database, migrations_dir or MIGRATIONS_DIR)
+    try:
+        apply_migrations(database, migrations_dir or MIGRATIONS_DIR)
+    except BaseException as exc:
+        _close_failed_connection(connection, exc)
+        raise
     return database
+
+
+def _close_failed_connection(connection: sqlite3.Connection, primary: BaseException) -> None:
+    try:
+        connection.close()
+    except BaseException as error:
+        primary.add_note(f"Closing the migration connection also failed: {error}")
+
+
+def _restore_foreign_keys(connection: sqlite3.Connection) -> None:
+    connection.execute("PRAGMA foreign_keys=ON")
+    # SQLite silently ignores attempts to change this inside a transaction.
+    if connection.execute("PRAGMA foreign_keys").fetchone()[0] != 1:
+        raise MigrationError("foreign-key enforcement is still disabled")
 
 
 def load_migrations(migrations_dir: Path) -> list[Migration]:
@@ -196,6 +214,8 @@ def load_migrations(migrations_dir: Path) -> list[Migration]:
 def apply_migrations(database: Database, migrations_dir: Path) -> list[Migration]:
     """Apply everything not yet applied. Returns what was applied this call."""
     connection = database.connection
+    if connection.in_transaction:
+        raise MigrationError("cannot migrate inside an existing transaction")
     connection.execute(
         """
         CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -206,8 +226,6 @@ def apply_migrations(database: Database, migrations_dir: Path) -> list[Migration
         ) STRICT
         """
     )
-    connection.commit()
-
     applied = {
         row["version"]: row
         for row in connection.execute("SELECT * FROM schema_migrations").fetchall()
@@ -250,13 +268,14 @@ def apply_migrations(database: Database, migrations_dir: Path) -> list[Migration
                 "enforcement is suspended for it and verified before it commits",
                 extra={"version": migration.version, "migration": migration.name},
             )
-            connection.execute("PRAGMA foreign_keys=OFF")
 
         # Statement by statement inside one transaction, rather than executescript():
         # executescript commits any pending transaction before it runs, which would let
         # the schema land without the row that records it.
-        connection.execute("BEGIN IMMEDIATE")
         try:
+            if suspend:
+                connection.execute("PRAGMA foreign_keys=OFF")
+            connection.execute("BEGIN IMMEDIATE")
             for statement in split_statements(migration.sql):
                 connection.execute(statement)
             if suspend:
@@ -277,16 +296,35 @@ def apply_migrations(database: Database, migrations_dir: Path) -> list[Migration
                     datetime.now(timezone.utc).isoformat(timespec="microseconds"),
                 ),
             )
-        except (sqlite3.Error, MigrationError) as exc:
-            connection.execute("ROLLBACK")
-            if suspend:
-                connection.execute("PRAGMA foreign_keys=ON")
+            connection.execute("COMMIT")
+        except BaseException as exc:
+            # Some SQLite errors already roll back the transaction. A second
+            # ROLLBACK would hide the failure that actually stopped migration.
+            try:
+                if connection.in_transaction:
+                    connection.execute("ROLLBACK")
+                if suspend:
+                    _restore_foreign_keys(connection)
+            except BaseException as cleanup:
+                # Never return a connection with uncertain transaction or FK state.
+                exc.add_note(f"Migration cleanup also failed: {cleanup}")
+                _close_failed_connection(connection, exc)
+            if not isinstance(exc, (sqlite3.Error, MigrationError)):
+                raise
             raise MigrationError(
                 f"migration {migration.version:04d}_{migration.name} failed: {exc}"
             ) from exc
-        connection.execute("COMMIT")
         if suspend:
-            connection.execute("PRAGMA foreign_keys=ON")
+            try:
+                _restore_foreign_keys(connection)
+            except BaseException as exc:
+                _close_failed_connection(connection, exc)
+                if not isinstance(exc, (sqlite3.Error, MigrationError)):
+                    raise
+                raise MigrationError(
+                    f"migration {migration.version:04d}_{migration.name} committed but "
+                    f"restoring foreign-key enforcement failed: {exc}"
+                ) from exc
         newly_applied.append(migration)
 
     return newly_applied

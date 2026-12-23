@@ -19,10 +19,7 @@ from localplane.backend.domain.systemd_lifecycle import (
 )
 from localplane.backend.operations import OPERATIONS
 from tests.test_systemd import FakeSystemdState, _provider, _service, _unit
-from tests.test_systemd_lifecycle import _planning
-
-
-NOW = "2026-11-02T09:00:00+00:00"
+from tests.test_systemd_lifecycle import NOW, _planning
 
 
 def _state(units: dict[str, dict]) -> FakeSystemdState:
@@ -110,6 +107,69 @@ def test_shared_slice_start_and_restart_are_disjoint_when_complete(
         ProtectionReason.MANAGEMENT_PATH: ProtectionStatus.CLEAR,
         ProtectionReason.LOCALPLANE_AGENT: ProtectionStatus.CLEAR,
     }
+
+
+@pytest.mark.parametrize("case", ("minimal", "indirect_trigger", "trigger_and_agent_part_of"))
+def test_restart_with_default_dependencies_distinguishes_gaps_from_impact(case: str):
+    # Selected systemd.service(5) defaults and implicit slice, not a full boot graph.
+    target = _unit(
+        "target.service",
+        relationships={
+            "Requires": ["sysinit.target", "system.slice"],
+            "After": ["sysinit.target", "basic.target", "system.slice"],
+            "Conflicts": ["shutdown.target"],
+            "Before": ["shutdown.target"],
+        },
+    )
+    shared = ["target.service", "backend.service", "agent.service"]
+    units = {
+        "target.service": target,
+        "system.slice": _unit("system.slice", sub="active", relationships={"RequiredBy": shared}),
+        "sysinit.target": _unit("sysinit.target", sub="active", relationships={"RequiredBy": shared}),
+        "shutdown.target": _unit(
+            "shutdown.target", active="inactive", sub="dead", relationships={"ConflictedBy": shared}
+        ),
+        "backend.service": _unit("backend.service"),
+        "agent.service": _unit("agent.service"),
+    }
+    if case != "minimal":
+        # A possible activation, not evidence that the listener will fire.
+        units["sysinit.target"]["Wants"] = ["listener.socket"]
+        units["listener.socket"] = _unit(
+            "listener.socket", sub="listening", relationships={"Triggers": ["worker.service"]}
+        )
+        units["worker.service"] = _unit("worker.service", active="inactive", sub="dead")
+    if case == "trigger_and_agent_part_of":
+        target["ConsistsOf"] = ["agent.service"]
+        units["agent.service"]["PartOf"] = ["target.service"]
+
+    action = SystemdServiceAction.RESTART
+    graph = _provider(_state(units)).observe_effect_graph("target.service", str(action))
+    plan = OPERATIONS[OperationType.SYSTEMD_SERVICE_RESTART].plan(
+        _planning(action, _context_from_graph(graph, action))
+    )
+    assert not isinstance(plan, PlanRefused)
+    if case == "minimal":
+        # Only this closed fixture has no further pull-ins from sysinit.target.
+        assert graph.complete
+        assert set(graph.units) == {
+            "target.service", "system.slice", "sysinit.target", "shutdown.target"
+        }
+        assert plan.execution.eligibility is ExecutionEligibility.ELIGIBLE
+        return
+
+    assert graph.gaps == ("effect_graph.conditional:Triggers:listener.socket",)
+    assert plan.execution.eligibility is ExecutionEligibility.BLOCKED
+    if case == "indirect_trigger":
+        assert plan.protection.status is ProtectionStatus.UNKNOWN
+        assert set(plan.execution.blockers) == {
+            "protection_unresolved:management_path", "protection_unresolved:localplane_agent"
+        }
+    else:
+        # A proven restart coupling wins without resolving the independent gap.
+        assert plan.protection.status is ProtectionStatus.PROTECTED
+        assert plan.protection.unresolved == (ProtectionReason.MANAGEMENT_PATH,)
+        assert plan.execution.blockers == ("protected:localplane_agent",)
 
 
 def test_disjoint_graph_with_incomplete_correlations_is_unknown_and_ineligible():

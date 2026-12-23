@@ -1,0 +1,95 @@
+.grid {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  align-items: start;
+  gap: 14px;
+}
+
+.inventory { grid-column: span 12; }
+.context { grid-column: span 6; }
+/* Keep absolute spoken labels in distant cells relative to this scrollport,
+   not the plate outside it. */
+.scroll { position: relative; overflow-x: auto; }
+.scroll > div { overflow: visible; }
+.scroll:focus-visible { outline-offset: -2px; }
+
+@media (max-width: 960px) {
+  .context { grid-column: span 12; }
+}
+
+/* Let DataTable's scroll container take the overflow, never split a CIDR or unit. */
+.grid td {
+  padding: 5px 9px;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+.grid th { padding-inline: 9px; }
+.grid time { font-size: 11.5px; }
+
+.name {
+  display: inline-block;
+  max-width: 32ch;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font: 600 12.5px var(--mono);
+}
+.stateCount {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font: 12px var(--mono);
+}
+.secondary {
+  display: block;
+  margin-top: 2px;
+  color: var(--dim);
+  font: 11px/1.35 var(--mono);
+}
+.health, .evidence, .coverage {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.evidence {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--dim);
+}
+.totals {
+  display: inline-grid;
+  gap: 2px;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+.totals svg { margin-right: auto; stroke: var(--verd); fill: var(--verd); }
+.totals > span + span svg { stroke: var(--accent); fill: var(--accent); }
+.totals > span { display: flex; align-items: center; gap: 5px; }
+/* Match Spark's width per direction so late history cannot shift the Open link. */
+.totals > span:not(:has(svg))::before {
+  content: "";
+  width: 66px;
+  flex: none;
+  margin-right: auto;
+}
+.events {
+  margin: 0;
+  list-style: none;
+  padding: 0;
+  max-height: 188px;
+  overflow: auto;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.events li { padding: 7px 13px; border-bottom: 1px solid var(--rule3); }
+.events time { display: inline-block; font-family: var(--mono); color: var(--dim); }
+.coverage {
+  padding: 7px 13px;
+  flex-wrap: wrap;
+  column-gap: 14px;
+  font-size: 11.5px;
+  color: var(--dim);
+}
+.inventory .coverage { border-top: 1px solid var(--rule2); }
+.coverage b { font-family: var(--mono); color: var(--ink); }
+.note, .unread { font-size: 11.5px; color: var(--dim); }
+.unread { color: var(--amber); }

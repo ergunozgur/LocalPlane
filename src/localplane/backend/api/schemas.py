@@ -11,7 +11,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator
 
 from localplane.backend.domain.states import (
     Freshness,
@@ -986,6 +986,7 @@ class ContainerStats(Model):
     memory_usage_bytes: int | None = Field(
         description="Usage with reclaimable page cache subtracted, as `docker stats` reports."
     )
+    memory_cache_field: Literal["total_inactive_file", "inactive_file", "cache"] | None = None
     memory_usage_raw_bytes: int | None
     memory_limit_bytes: int | None
     memory_percent: float | None
@@ -1254,6 +1255,18 @@ class SweepList(Model):
     host_id: str
     count: int
     sweeps: list[Sweep]
+
+
+class ContainerSweepComparison(Model):
+    coverage: Literal["observed_ids_only"]
+    left_sweep_id: str
+    right_sweep_id: str
+    left_only: list[str]
+    right_only: list[str]
+    left_only_count: int
+    right_only_count: int
+    shared_count: int
+    truncated: bool
 
 
 class RefreshResult(Model):
@@ -1849,7 +1862,7 @@ class RunOperation(Model):
 
 
 class PlannedChange(Model):
-    """WHAT would change, in one of two shapes.
+    """What would change, in one of three shapes.
 
     ``kind`` says which, and it is the field to read first. A **field** change moves one
     controlled value to another and fills `field` / `value_type` / `current` / `desired`. An
@@ -1857,13 +1870,14 @@ class PlannedChange(Model):
     `observed_state` / `expected_state`; it has no desired *value*, because there is no
     retained value for it to reconcile towards.
 
-    The unused half is null rather than absent, so the shape of the document does not change
-    between operations — but nothing outside the half `kind` names carries any meaning.
+    A **profile** describes a NetworkManager Ethernet DHCP-to-static IPv4 transaction.
+    The field and action values are null. Read `profile-status` for the requested
+    settings and checkpoint window.
     """
 
     object_id: str
     object_name: str
-    kind: str = Field(description="field | action")
+    kind: str = Field(description="field | action | profile")
 
     field: str | None = Field(default=None, description="Field changes only.")
     value_type: str | None = Field(default=None, description="boolean | integer. Field only.")
@@ -1897,9 +1911,8 @@ class PlannedChange(Model):
 
     expected_after: bool | int | str = Field(
         description=(
-            "What the host would read back if this were applied and verified. A distinct "
-            "question from `desired` — a provider that normalised a value would answer it "
-            "differently — and equal to it for the operations this build has."
+            "The expected field value, lifecycle state or profile outcome. For a profile, "
+            "both saved and applied settings must match. This is a goal, not a result."
         )
     )
 
@@ -1946,11 +1959,10 @@ class PlanExecution(Model):
     )
     eligibility: str = Field(
         description=(
-            "eligible | guarded | blocked. `guarded` means ordinary execution is blocked "
-            "and the connection-guarded path is the only write path that exists for this "
-            "plan — which happens for exactly one situation: a target *proven* to carry the "
-            "management path this request arrived over. A target whose relation cannot be "
-            "established is `blocked` and stays there."
+            "eligible | guarded | self_impact_override_required | profile_checkpoint | blocked. "
+            "These describe the published plan, not permission to dispatch. Guarded MTU "
+            "requires a proven on-path target. A profile uses a separate device checkpoint. "
+            "An explicit browser decision can accept specific risks that block ordinary Apply."
         )
     )
     blockers: list[str] = Field(
@@ -1969,8 +1981,8 @@ class PlanExecution(Model):
     )
     required_capability: str = Field(
         description=(
-            "The agent capability an execution would need. Deliberately not in the "
-            "protocol's capability list — that describes what the agent can do."
+            "The capability required for this operation. A capability declaration "
+            "does not grant authority or imply that the agent performs the write."
         )
     )
     capability_declared_by_agent: bool = Field(
@@ -2200,11 +2212,11 @@ class PlanSelfImpact(Model):
     A plan carrying this section is exactly as protected as it would be without one; what
     it adds is *which* hazard inside that verdict is LocalPlane itself.
 
-    **`override_eligible` is not permission and grants nothing.** No authority exists in
-    this build — no grant, no endpoint, no execution path reads it. It says only whether
-    this exact hazard is the shape a narrowly typed operator authority could later be
-    issued against, published now so that what such an authority would name is a document
-    you can already read.
+    **`override_eligible` is not permission.** If the published plan requires a
+    self-impact override, ordinary Apply needs both confirmation and a separate
+    single-use grant from `POST /api/v1/runs/{run_id}/self-impact-override`.
+    Interactive Apply can cover both purposes in one decision on that preview.
+    Neither path turns a protected or unknown assessment into a clear one.
     """
 
     subject: str = Field(description="localplane_backend_runtime — the only one assessed.")
@@ -2224,8 +2236,8 @@ class PlanSelfImpact(Model):
     )
     override_eligible: bool = Field(
         description=(
-            "Whether this hazard is the one shape a future typed authority could cover. "
-            "Not permission, and nothing in this build acts on it."
+            "Whether this specific backend interruption hazard qualifies for an "
+            "override. Check plan eligibility and actual grants separately."
         )
     )
     detail: str = Field(description="The typed code for the status. Branch on this.")
@@ -2309,12 +2321,9 @@ class PlanVerification(Model):
 class PlanGuard(Model):
     """What a connection guard would be for this plan. Nothing here is armed.
 
-    A connection guard is a **reversal held on the host with a deadline**, dispatched with
-    no further request from anybody if nothing proves within the window that this console
-    can still be reached over the object being changed. It is what makes a change to that
-    object survivable rather than merely refused: the outage a mistake can cause is bounded
-    by the window, and the bound is enforced by a component that does not depend on this
-    connection, on this request, or on the process serving it.
+    For guarded MTU the agent attempts reversal independently unless Keep disarms
+    the guard. The deadline does not bound an outage or guarantee restoration.
+    NetworkManager profile changes use a separate device checkpoint.
 
     ``armed`` is ``false`` on every published plan and the store will not accept anything
     else — the same rule ``recovery.armed`` follows, for the same reason.
@@ -2324,8 +2333,7 @@ class PlanGuard(Model):
     reason: str = Field(
         description=(
             "The typed code. `guarded_execution_available`, or why not: "
-            "`guard_not_required` (the target is not the management path, so the ordinary "
-            "path is open and a guard would be a mechanism against no hazard), "
+            "`guard_not_required` (other execution gates still apply), "
             "`operation_has_no_unattended_reversal`, `management_path_unproven`, "
             "`guard_capability_undeclared`."
         )
@@ -2422,14 +2430,14 @@ class RunPreview(Model):
 class RunPreviewSummary(Model):
     """The published plan reduced to what a list needs. The whole of it is on the Run.
 
-    Carries the same two shapes as :class:`PlannedChange` and the same ``kind`` to tell them
-    apart, so a list and a detail view never disagree about what a plan would do.
+    Read `kind` as on `PlannedChange`. For a profile, use the Run's `profile-status`
+    route to review the requested settings.
     """
 
     preview_id: str
     preview_digest: str
     published_at: datetime
-    kind: str = Field(description="field | action")
+    kind: str = Field(description="field | action | profile")
     field: str | None = None
     current: bool | int | None = None
     desired: bool | int | None = None
@@ -2447,12 +2455,9 @@ class RunPreviewSummary(Model):
 class Run(Model):
     """A Run, and the plan it published.
 
-    **A Run is still not a Change.** A Run is somebody asking what it would take to
-    reconcile an object and whether doing so would be safe; a Change is the record that
-    LocalPlane entered the path on which a host write may occur. They remain separate rows
-    with separate meanings: planning creates a Run, and only applying creates a Change —
-    not a preview, not a confirmation and not an armed checkpoint, because none of those
-    can have moved anything about the host.
+    **A Run is not a Change.** Planning creates a Run. Apply creates a Change
+    only when it enters the path where the planned write may occur. An uncertain
+    device checkpoint can leave a lock before a Change exists.
     """
 
     run_id: str
@@ -2467,10 +2472,9 @@ class Run(Model):
             "recovery_required | cancelled. Thirteen of the run lifecycle's fourteen "
             "states, and the store's "
             "CHECK accepts exactly these thirteen. `draft` is unreachable because creating "
-            "a run is planning one. `guarded` means the change was written and verified "
-            "against the object carrying this operator's own connection and a host-side "
-            "guard is holding a reversal: the one thing still outstanding is whether the "
-            "operator can still reach LocalPlane, which only their next request can answer."
+            "a run is planning one. `guarded` means a verified write still needs "
+            "settlement. Use the operation's Keep route to prove the current path; "
+            "the stored state alone does not prove a guard is still holding."
         )
     )
     created_at: datetime
@@ -2491,7 +2495,7 @@ class Run(Model):
     change_created: bool = Field(
         description=(
             "Whether this run crossed the write boundary. Planning, confirming and arming "
-            "all happen without a Change, because none of them can have moved anything."
+            "precede the Change. This does not establish whether the write succeeded."
         )
     )
     change_id: str | None
@@ -2500,15 +2504,14 @@ class Run(Model):
     )
     checkpoint: RunCheckpoint | None = Field(
         description=(
-            "The recovery material, if it was armed. Its presence is what "
-            "\"recovery is armed\" means."
+            "The MTU restoration checkpoint, if recorded. The NetworkManager "
+            "device checkpoint is separate; see profile-status."
         )
     )
     guard: RunGuard | None = Field(
         description=(
-            "The connection guard, if one was established for this run. Its presence is "
-            "what \"a guard is armed\" means, and the store refuses a change to the object "
-            "carrying the management path without one."
+            "The MTU connection guard record, if present. Check its phase and settlement "
+            "rather than inferring that it is still armed."
         )
     )
     change: Change | None
@@ -2545,6 +2548,74 @@ class RunList(Model):
 
 
 # ----------------------------------------------------------------------- write boundary
+
+
+class _OperatorDecision(Model):
+    accept_outcomes: Literal[True]
+
+    @field_validator("accept_outcomes", mode="before")
+    @classmethod
+    def explicit_acceptance(cls, value: Any) -> bool:
+        # Literal equality alone can mistake the number 1 for true.
+        if value is not True:
+            raise ValueError("accept_outcomes must be the JSON boolean true")
+        return True
+
+
+class OperatorAdoptRequest(_OperatorDecision):
+    kind: Literal["adopt"]
+    observation_id: str = Field(min_length=1)
+    expected_next_version: StrictInt = Field(gt=0)
+
+
+class OperatorReleaseIntentRequest(_OperatorDecision):
+    kind: Literal["release"]
+    expected_intent_id: str = Field(min_length=1)
+    expected_version: StrictInt = Field(gt=0)
+
+
+class OperatorAdoptRuntimeRequest(_OperatorDecision):
+    kind: Literal["adopt_runtime"]
+    observation_id: str = Field(min_length=1)
+    expected_intent_id: str = Field(min_length=1)
+    expected_version: StrictInt = Field(gt=0)
+
+
+class OperatorReviseRequest(_OperatorDecision):
+    kind: Literal["revise"]
+    observation_id: str = Field(min_length=1)
+    expected_intent_id: str = Field(min_length=1)
+    expected_version: StrictInt = Field(gt=0)
+    fields: dict[str, StrictBool | StrictInt]
+
+
+class OperatorApplyRequest(_OperatorDecision):
+    """Accept the outcomes of this exact published preview and request one apply."""
+
+    preview_id: str = Field(min_length=1)
+    expected_preview_digest: str = Field(min_length=1)
+
+
+class OperatorRetryRequest(_OperatorDecision):
+    """Accept a fresh check and possible write toward the original desired state."""
+
+    expected_recovery_reason: str = Field(min_length=1)
+
+
+class OperatorReleaseRequest(_OperatorDecision):
+    """Release only this hold. No restoration or successful outcome is implied."""
+
+    expected_recovery_reason: str = Field(min_length=1)
+    note: str | None = Field(default=None, max_length=2000)
+
+
+class ProfileInspectRequest(Model):
+    expected_recovery_reason: str = Field(min_length=1)
+
+
+class ProfileReleaseRequest(_OperatorDecision):
+    expected_recovery_reason: str = Field(min_length=1)
+    review_token: str = Field(pattern=r"^[0-9]{10}\.[0-9a-f]{64}$")
 
 
 class ConfirmRunRequest(Model):
@@ -2621,7 +2692,7 @@ class RunConfirmation(Model):
     confirmation_id: str
     preview_id: str
     preview_digest: str
-    required_method: str = Field(description="What the published policy demanded.")
+    required_method: str = Field(description="What this grant's policy required, not necessarily the preview's legacy method.")
     method: str = Field(description="What was given.")
     typed_statement: str | None = Field(
         description=(
@@ -2644,22 +2715,20 @@ class RunConfirmation(Model):
 
 
 class RunGuard(Model):
-    """The connection guard armed for this run: what is holding it, and what it did.
+    """The Run's record of an MTU connection guard attempt.
 
-    Distinct from `preview.guard`, which says what a guard *would* be. This is the one that
-    exists. Its `phase` comes from the component actually holding it — the agent on the
-    host — and is recorded when that component is asked, never inferred from the clock.
+    Unlike `preview.guard`, this record tracks arming and settlement. It can exist
+    before the agent confirms arming. Reading it does not query the agent.
     """
 
     guard_id: str
     phase: str = Field(
         description=(
             "arming | armed | disarmed | fired | lost | unreachable. `arming` means "
-            "LocalPlane asked and has not heard back, which is a crash window rather than a "
-            "state anything may be dispatched from. `lost` means the holder no longer knows "
-            "this guard — the change is done and nothing is watching it. `unreachable` "
-            "means the holder could not be asked, which is the absence of an answer and "
-            "not an answer."
+            "arming has begun but is not confirmed. `lost` means the holder no longer "
+            "knows this guard. That can happen during failed arming before a Change "
+            "exists, or require recovery after dispatch. `unreachable` means no reliable "
+            "answer was available. Neither phase proves a write or a reversal."
         )
     )
     holder_id: str | None = Field(
@@ -2672,16 +2741,14 @@ class RunGuard(Model):
     armed_at: datetime | None
     expires_at: datetime | None = Field(
         description=(
-            "The deadline the holder stated, on the holder's clock. Recorded rather than "
-            "recomputed: that is the clock the reversal will actually run on."
+            "The expiry reported by the holder, if recorded. Not proof of a reversal."
         )
     )
     window_lapsed: bool | None = Field(
         description=(
-            "Whether the deadline has passed, derived on read and never stored. `true` on "
-            "an unsettled guard means the reversal has probably happened and nobody has "
-            "collected its result yet — which is what `POST /runs/{id}/guard/keep` does, "
-            "and it is why reading this can never move the run on its own."
+            "For an unsettled guard with a recorded expiry, whether that time has "
+            "passed according to the backend clock. Otherwise null. Reading this "
+            "field neither changes the recorded phase nor establishes the outcome."
         )
     )
     restores_value: bool | int | None = Field(
@@ -2691,10 +2758,10 @@ class RunGuard(Model):
     kept_at: datetime | None
     kept_evidence_id: str | None = Field(
         description=(
-            "The management-path observation that proved this console could still be "
-            "reached over the changed object. Taken *after* the write, over the path the "
-            "write could have destroyed — which is why it is a different record from the "
-            "one the plan rests on."
+            "The evidence ID recorded on successful Keep. LocalPlane assesses the "
+            "Keep request's transport against persisted management-path evidence. "
+            "The observation need not be newer than the write or distinct from the "
+            "one used for planning."
         )
     )
     settled_at: datetime | None
@@ -2728,10 +2795,9 @@ class RunCheckpoint(Model):
     intent_version: int
     management_path: str = Field(
         description=(
-            "The target's proven relation to the operator's path at arming time. The store "
-            "accepts only `not_on_management_path` here: guarded mutation of the path an "
-            "operator is reached over is a capability this build does not have, so a "
-            "checkpoint for one cannot be armed at all."
+            "The published MTU plan's management-path relation. Ordinary Apply requires "
+            "`not_on_management_path` for an unguarded plan and `on_management_path` "
+            "for a guarded plan. This record is not fresh connection evidence."
         )
     )
     evidence_id: str | None
@@ -2880,7 +2946,7 @@ class RecoveryAttemptView(Model):
     )
     confirmation_id: str | None
     operator_statement: str | None = Field(
-        description="What a person typed to release the hold deliberately. Resolutions only."
+        description="A typed release statement, if supplied. Null for an operator decision without re-entry."
     )
     note: str | None
 
@@ -2901,6 +2967,8 @@ class RecoveryAuthority(Model):
 
 
 class RecoveryConfirmationRequirement(Model):
+    """The published requirement for the separate legacy grant, not proof of what was given."""
+
     method: str
     object_name: str
     policy: str
@@ -2980,7 +3048,7 @@ class Change(Model):
     run_id: str
     preview_id: str
     checkpoint_id: str | None = Field(
-        description="Null for an action: there is no previous value, so nothing to restore."
+        description="MTU checkpoint ID. Null for lifecycle actions and profile transactions."
     )
     host_id: str
     object_id: str
@@ -2988,9 +3056,8 @@ class Change(Model):
     operation: str
     change_kind: str = Field(
         description=(
-            "field | action. The discriminator, and the only honest way to read the two "
-            "halves below: which of them carries anything is decided here, not by probing "
-            "for nulls."
+            "field | action | profile. Use this discriminator rather than testing "
+            "for null field or action values."
         )
     )
     field: str | None

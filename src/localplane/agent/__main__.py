@@ -10,6 +10,7 @@ Environment:
                                   for containers and networks, and written by exactly three
                                   declared container lifecycle verbs — nothing else.
     LOCALPLANE_LOG_LEVEL         default INFO
+    LOCALPLANE_PROFILE_INTERFACE opt in to NetworkManager IPv4 capability discovery on one device
     LOCALPLANE_MAINTENANCE_DIR   shared durable maintenance directory. Required when a
                                   release manifest is configured; the same directory the
                                   backend and maintenance CLI use.

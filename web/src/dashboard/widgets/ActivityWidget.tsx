@@ -5,11 +5,12 @@ import { endpoints } from '@/api/endpoints';
 import { useResource } from '@/hooks/useResource';
 import { Plate, PlateFoot, PlateHead } from '@/components/primitives/Plate';
 import { DataTable } from '@/components/primitives/DataTable';
-import { StatusMark } from '@/components/semantic/StatusPill';
+import { StatusPill } from '@/components/semantic/StatusPill';
 import { Value } from '@/components/semantic/UnknownValue';
 import { ResourceView } from '@/components/states/ResourceView';
 import { Empty } from '@/components/states/SurfaceState';
-import { runState } from '@/domain/vocabulary';
+import { runUrl } from '@/domain/recordLink';
+import { recordedState, recordIdError } from '@/routes/operations/recordEvidence';
 import { formatRelative } from '@/domain/format';
 import { WidgetAction } from './shared';
 
@@ -23,16 +24,16 @@ export function ActivityWidget(): JSX.Element {
 
   return (
     <Plate quiet style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
+      <PlateHead
+        title="Recent runs"
+        meta="up to six newest plans and attempts"
+        asOf={resource.status === 'success' ? resource.fetchedAt.toLocaleTimeString() : null}
+      >
+        <WidgetAction to="/operations?work=find">Find unfinished runs ›</WidgetAction>
+      </PlateHead>
       <ResourceView resource={resource} loadingLabel="Reading runs…">
         {(list, meta) => (
           <>
-            <PlateHead
-              title="Recent runs"
-              meta="what has been planned from here, and how it ended"
-              asOf={meta.fetchedAt.toLocaleTimeString()}
-            >
-              <WidgetAction to="/operations">All {list.count} ›</WidgetAction>
-            </PlateHead>
             <DataTable
               caption="Recent runs"
               rows={list.runs.slice(0, LIMIT)}
@@ -40,46 +41,48 @@ export function ActivityWidget(): JSX.Element {
               emptyState={
                 <Empty
                   title="No runs"
-                  explanation="Nothing has been planned on this host. A run is created when an operation is planned; none has been."
+                  explanation="No stored runs were returned for this host."
                 />
               }
               columns={[
                 {
                   key: 'state',
-                  header: '',
-                  width: '28px',
-                  align: 'center',
-                  render: (row) => <StatusMark semantic={runState(row.state)} />,
+                  header: 'State',
+                  render: (row) => <StatusPill size="sm" semantic={recordedState(row.state)} />,
                 },
                 {
                   key: 'operation',
                   header: 'Operation',
-                  render: (row) => (
-                    <Link to={`/operations/runs/${row.run_id}`} className="mono">
+                  render: (row) => !row.run_id || recordIdError('run', row.run_id) || row.host_id !== list.host_id
+                    ? <span>{row.operation} · identity unavailable</span> : (
+                    <Link to={runUrl(row.run_id)} className="mono">
                       {row.operation}
+                      <span className="visually-hidden"> · {row.run_id}</span>
                     </Link>
                   ),
                 },
                 {
                   key: 'object',
                   header: 'Target',
-                  render: (row) => <Value value={row.object_name} mono />,
+                  render: (row) => <span title={row.object_id}><Value value={row.object_name} mono /></span>,
                 },
                 {
                   key: 'when',
                   header: 'Created',
-                  render: (row) => <Value value={formatRelative(row.created_at)} />,
+                  render: (row) => <Value value={formatRelative(row.created_at, meta.fetchedAt)} />,
                 },
               ]}
             />
             <PlateFoot
               source={
                 <>
-                  runs · a run plans an operation and publishes a preview; it does not imply a
-                  host write
+                  {meta.refreshing && 'Refreshing · earlier result · '}
+                  A Run is not proof of a host write.
                 </>
               }
-            />
+            >
+              <WidgetAction to="/operations">Runs and changes ›</WidgetAction>
+            </PlateFoot>
           </>
         )}
       </ResourceView>

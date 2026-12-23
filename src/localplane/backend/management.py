@@ -46,12 +46,15 @@ from localplane.backend.db.database import Database
 from localplane.backend.db.repositories import (
     FindingRecord,
     FindingRepository,
+    HostRepository,
     IntentRecord,
     IntentRepository,
     ObjectRecord,
     ObjectRepository,
     ObservationRecord,
     OwnershipFindingRepository,
+    SweepRepository,
+    WriteLockRepository,
 )
 from localplane.backend.domain.findings import (
     FINDING_TYPE_INTERFACE_DRIFT,
@@ -73,6 +76,11 @@ from localplane.backend.domain.intent import (
     plan_explicit_revision,
     plan_runtime_revision,
 )
+from localplane.backend.domain.identity import (
+    OBJECT_KIND_NETWORK_INTERFACE,
+    IdentityConfidence,
+    identify_interface,
+)
 from localplane.backend.domain.network import InterfaceSignals, classify_management
 from localplane.backend.domain.provenance import (
     OwnershipRelation,
@@ -89,6 +97,8 @@ from localplane.backend.domain.reconciliation import (
 )
 from localplane.backend.domain.states import Freshness, ManagementState, derive_freshness
 from localplane.backend.provenance import ProvenanceService
+from localplane.helper.protocol import MAX_MTU, MIN_MTU
+from localplane.protocol.capabilities import CAPABILITY_NETWORK_OBSERVE
 from localplane.protocol.providers import ProviderStatus
 
 LOG = logging.getLogger("localplane.backend.management")
@@ -163,6 +173,7 @@ class TransitionOutcome:
     occurred_at: str
     provenance: Provenance | None = None
     host_effect: str = "none"
+    findings_resolved: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -203,9 +214,78 @@ class ManagementService:
         self.ownership_findings = OwnershipFindingRepository(database)
         self.provenance = provenance or ProvenanceService(database)
 
+    # ------------------------------------------------------- browser record decisions
+
+    def _check_operator_lock(self, record: ObjectRecord) -> None:
+        lock = WriteLockRepository(self._db).held(
+            host_id=record.host_id, object_id=record.object_id, field="mtu"
+        )
+        if lock:
+            raise ManagementRefused(
+                "object_write_locked", "An MTU Run still holds this interface.", {"run_id": lock.run_id}
+            )
+
+    def _check_operator_observation(
+        self, record: ObjectRecord, observation: ObservationRecord, expected_id: str
+    ) -> None:
+        """Bind a browser decision to stored evidence, not just a reusable link name."""
+        self._check_operator_lock(record)
+        host = HostRepository(self._db).most_recent()
+        sweeps = SweepRepository(self._db)
+        inventory = sweeps.latest(record.host_id, CAPABILITY_NETWORK_OBSERVE, scope="inventory")
+        facts = observation.facts
+        index = facts.get("ifindex")
+        if type(index) is not int or index <= 0:
+            raise ManagementRefused("execution_identity_unreadable", "No stable interface index.")
+        if (not host or record.host_id != host.host_id
+                or observation.observation_id != expected_id or not inventory
+                or sweeps.network_read_superseded(
+                    observation, record.object_id, record.display_name, index
+                )):
+            raise ManagementRefused(
+                "observation_changed", "Observe the network again and review this interface."
+            )
+        inventory_time = datetime.fromisoformat(inventory.completed_at)
+        if derive_freshness(inventory_time, self._freshness_ttl_s)[0] is not Freshness.CURRENT:
+            raise ManagementRefused(
+                "inventory_stale", "The interface inventory expired. Use Observe network again."
+            )
+        if (observation.capability != CAPABILITY_NETWORK_OBSERVE
+                or observation.provider != "linux.network" or inventory.provider != observation.provider):
+            raise ManagementRefused(
+                "observation_source_incompatible", "Expected Linux network inventory evidence."
+            )
+        # A targeted read can update the selected link but cannot establish
+        # inventory membership, or rebind a reused name/index to a different NIC.
+        members = sweeps.facts_by_object(inventory.sweep_id)
+        binding = members.get(record.object_id, {})
+        identity = identify_interface(
+            record.host_id, record.display_name, facts.get("mac_address"),
+            facts.get("mac_is_permanent"), facts.get("device_path"),
+        )
+        if (record.kind != OBJECT_KIND_NETWORK_INTERFACE or not record.display_name
+                or facts.get("name") != record.display_name
+                or len(members) != inventory.object_count
+                or binding.get("name") != record.display_name or binding.get("ifindex") != index
+                or any(key != record.object_id and (
+                    other.get("name") == record.display_name or other.get("ifindex") == index
+                ) for key, other in members.items())
+                or identity.confidence != IdentityConfidence.HIGH
+                or identity.confidence != record.identity_confidence
+                or identity.object_id != record.object_id or identity.basis != record.identity_basis
+                or identity.value != record.identity_value):
+            raise ManagementRefused(
+                "execution_identity_unreadable", "Cannot match a stable interface identity and index."
+            )
+        signals = InterfaceSignals(facts.get("kind", "unknown"), None, None, None)
+        if classify_management(signals).state == ManagementState.OBSERVE_ONLY:
+            raise ManagementRefused("object_observe_only", "This interface is observe-only.")
+
     # ------------------------------------------------------------------------- adopt
 
-    def adopt(self, record: ObjectRecord) -> TransitionOutcome:
+    def adopt(
+        self, record: ObjectRecord, *, reviewed: tuple[str, int] | None = None
+    ) -> TransitionOutcome:
         """Retain the currently verified writable state of ``record`` as intent.
 
         Refuses rather than guesses, and every refusal names a condition with its own
@@ -215,7 +295,7 @@ class ManagementService:
         now = _now()
         # Refuse the ordinary cases before taking the write lock, so that being told
         # "loopback cannot be adopted" costs nothing and rolls nothing back.
-        self._verify_adoptable(record)
+        self._verify_adoptable(record, reviewed)
 
         intent_id = f"int_{uuid.uuid4().hex}"
         transition_id = f"trn_{uuid.uuid4().hex}"
@@ -233,9 +313,13 @@ class ManagementService:
                     "the object disappeared while it was being adopted",
                     {"object_id": record.object_id},
                 )
-            observation, capture, provenance = self._verify_adoptable(current)
+            observation, capture, provenance = self._verify_adoptable(current, reviewed)
 
             version = self.intents.next_version(current.object_id)
+            if reviewed is not None and version != reviewed[1]:
+                raise ManagementRefused(
+                    "intent_revision_conflict", "Intent history changed. Review it before adopting."
+                )
             previous = self.intents.history(current.object_id)
             self.intents.insert(
                 intent_id=intent_id,
@@ -288,6 +372,7 @@ class ManagementService:
                 "reconciliation": str(reconciliation.state),
                 "ownership": str(provenance.state),
                 "ownership_reason": provenance.reason,
+                "operator_decision": reviewed is not None,
                 "evidence_gaps": list(provenance.gaps),
                 "host_effect": "none",
             },
@@ -306,7 +391,7 @@ class ManagementService:
         )
 
     def _verify_adoptable(
-        self, record: ObjectRecord
+        self, record: ObjectRecord, reviewed: tuple[str, int] | None
     ) -> tuple[ObservationRecord, Capture, Provenance]:
         """Every reason an object cannot become intent, in the order they stop mattering.
 
@@ -316,10 +401,8 @@ class ManagementService:
         field because the other could not be read would narrow what LocalPlane is
         answerable for without saying so.
 
-        Ownership is checked after freshness on purpose. Refusing to adopt something Docker
-        is running is a permanent condition and the most useful thing to be told — but it
-        has to be decided from an observation that is current, or LocalPlane would be
-        allowing or refusing adoption on the strength of facts that have expired.
+        Only an explicit browser decision on this exact observation can accept
+        ownership risk. It does not change provenance or ordinary eligibility.
         """
         if record.management_state == ManagementState.MANAGED:
             raise ManagementRefused(
@@ -389,7 +472,9 @@ class ManagementService:
 
         provenance = self.provenance.for_object(record)
         block = ownership_block(provenance)
-        if block is not None:
+        if reviewed is not None:
+            self._check_operator_observation(record, observation, reviewed[0])
+        elif block is not None:
             reason, owner = block
             raise ManagementRefused(
                 reason,
@@ -453,6 +538,7 @@ class ManagementService:
         fields: Mapping[str, Any],
         expected_intent_id: str,
         expected_version: int | None = None,
+        reviewed_observation_id: str | None = None,
     ) -> RevisionOutcome:
         """Retain new desired values the operator supplied. The host is not touched.
 
@@ -461,10 +547,15 @@ class ManagementService:
         an adoption decision made against verified evidence; a revision may change what
         LocalPlane wants, not what it is answerable for.
         """
+        if reviewed_observation_id is not None and "mtu" in fields:
+            mtu = fields["mtu"]
+            if type(mtu) is not int or not MIN_MTU <= mtu <= MAX_MTU:
+                raise ManagementRefused("invalid_field_value", "MTU must be 68–65536 bytes.")
         return self._revise(
             record,
             kind=RevisionKind.EXPLICIT,
             requested=fields,
+            reviewed_observation_id=reviewed_observation_id,
             expected_intent_id=expected_intent_id,
             expected_version=expected_version,
         )
@@ -475,6 +566,7 @@ class ManagementService:
         *,
         expected_intent_id: str,
         expected_version: int | None = None,
+        reviewed_observation_id: str | None = None,
     ) -> RevisionOutcome:
         """Make the currently verified runtime the retained desired state.
 
@@ -490,6 +582,7 @@ class ManagementService:
             record,
             kind=RevisionKind.RUNTIME_ADOPTION,
             requested={},
+            reviewed_observation_id=reviewed_observation_id,
             expected_intent_id=expected_intent_id,
             expected_version=expected_version,
         )
@@ -500,6 +593,7 @@ class ManagementService:
         *,
         kind: RevisionKind,
         requested: Mapping[str, Any],
+        reviewed_observation_id: str | None,
         expected_intent_id: str,
         expected_version: int | None,
     ) -> RevisionOutcome:
@@ -514,7 +608,7 @@ class ManagementService:
         now = _now()
         # Refuse the ordinary cases before taking the write lock. Being told that an
         # observed object has no intent to revise should cost nothing and roll nothing back.
-        self._verify_revisable(record, expected_intent_id, expected_version)
+        self._verify_revisable(record, expected_intent_id, expected_version, reviewed_observation_id)
 
         intent_id = f"int_{uuid.uuid4().hex}"
         revision_id = f"rev_{uuid.uuid4().hex}"
@@ -532,7 +626,7 @@ class ManagementService:
                     {"object_id": record.object_id},
                 )
             active, observation, provenance = self._verify_revisable(
-                current, expected_intent_id, expected_version
+                current, expected_intent_id, expected_version, reviewed_observation_id
             )
             plan = self._plan_revision(current, kind, active, observation, requested)
 
@@ -595,6 +689,8 @@ class ManagementService:
                 "object_id": current.object_id,
                 "host_id": current.host_id,
                 "revision_kind": str(plan.kind),
+                "operator_decision": reviewed_observation_id is not None,
+                "ownership_reason": provenance.reason,
                 "revision_id": revision_id,
                 "superseded_intent_id": active.intent_id,
                 "superseded_version": active.version,
@@ -629,7 +725,8 @@ class ManagementService:
         )
 
     def _verify_revisable(
-        self, record: ObjectRecord, expected_intent_id: str, expected_version: int | None
+        self, record: ObjectRecord, expected_intent_id: str, expected_version: int | None,
+        reviewed_observation_id: str | None,
     ) -> tuple[IntentRecord, ObservationRecord, Provenance]:
         """Every reason an intent cannot be revised, in the order they stop mattering.
 
@@ -763,7 +860,9 @@ class ManagementService:
 
         provenance = self.provenance.for_object(record)
         block = ownership_block(provenance)
-        if block is not None:
+        if reviewed_observation_id is not None:
+            self._check_operator_observation(record, observation, reviewed_observation_id)
+        elif block is not None:
             reason, owner = block
             raise ManagementRefused(
                 reason,
@@ -821,7 +920,9 @@ class ManagementService:
 
     # ----------------------------------------------------------------------- release
 
-    def release(self, record: ObjectRecord) -> TransitionOutcome:
+    def release(
+        self, record: ObjectRecord, *, expected: tuple[str, int] | None = None
+    ) -> TransitionOutcome:
         """Stop retaining intent for ``record``. The host is left exactly as it is."""
         now = _now()
         if record.management_state != ManagementState.MANAGED:
@@ -857,6 +958,15 @@ class ManagementService:
                         "active_intent_id": current.active_intent_id,
                     },
                 )
+            if expected is not None:
+                if (intent.intent_id, intent.version) != expected:
+                    raise ManagementRefused(
+                        "intent_revision_conflict",
+                        "The displayed intent is no longer active. Review it before releasing.",
+                        {"expected_intent_id": expected[0], "expected_version": expected[1],
+                         "active_intent_id": intent.intent_id, "active_version": intent.version},
+                    )
+                self._check_operator_lock(current)
             self.objects.set_observed(record.object_id, RELEASED_REASON)
             self.intents.record_transition(
                 transition_id=transition_id,
@@ -902,6 +1012,7 @@ class ManagementService:
                 "intent_version": intent.version,
                 "findings_resolved": len(resolved),
                 "ownership_conflicts_resolved": len(conflicts),
+                "operator_decision": expected is not None,
                 "host_effect": "none",
             },
         )
@@ -914,6 +1025,7 @@ class ManagementService:
             intent=intent,
             # Nothing is retained, so there is nothing to reconcile against. Not in_sync.
             reconciliation=None,
+            findings_resolved=tuple(f.finding_id for f in resolved),
             transition_id=transition_id,
             occurred_at=now,
         )

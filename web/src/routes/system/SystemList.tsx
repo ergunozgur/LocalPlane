@@ -1,5 +1,5 @@
 /**
- * System — the systemd estate.
+ * System — stored units and startup audit, plus explicitly requested snapshots.
  *
  * 304 units on the host this was built against, so search and filtering are not a nicety.
  * Both are client-side: the endpoint takes no query parameters, and pulling the whole
@@ -7,7 +7,8 @@
  * ever outgrows that, the seam is this component and a `q`/`limit` parameter on the endpoint.
  */
 import { useCallback, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, Navigate, useLocation, useSearchParams } from 'react-router-dom';
+import type { SystemdUnitList } from '@/api/types';
 import { Plate, PlateBody, PlateHead } from '@/components/primitives/Plate';
 import { DataTable } from '@/components/primitives/DataTable';
 import { StatusMark, StatusPill } from '@/components/semantic/StatusPill';
@@ -29,6 +30,12 @@ import {
   unitLoadState,
 } from '@/domain/vocabulary';
 import styles from './SystemList.module.css';
+import { ClockStatus } from './ClockStatus';
+import { KernelStatus } from './KernelStatus';
+import { PackageStatus } from './PackageStatus';
+import { SocketOverview } from './SocketOverview';
+import { StartupAudit } from './StartupAudit';
+import { TimerOverview } from './TimerOverview';
 import { useSystemdObservation } from './useSystemdObservation';
 
 const UNIT_TYPES = ['service', 'socket', 'timer', 'target', 'mount', 'path'] as const;
@@ -42,6 +49,59 @@ function effectiveType(params: URLSearchParams): string {
 }
 
 export function SystemList(): JSX.Element {
+  const [params] = useSearchParams();
+  const location = useLocation();
+  const view = params.get('view');
+  if (view === 'startup' || view === 'clock' || view === 'kernel' || view === 'packages') {
+    if (params.has('type')) {
+      const clean = new URLSearchParams(params);
+      clean.delete('type');
+      return <Navigate replace to={`?${clean}`} state={location.state as unknown} />;
+    }
+    if (view === 'startup') {
+      return <StartupAudit key={location.key} navigation={host => <SystemNavigation view={view} hostName={host} />} />;
+    }
+    return <Snapshot key={location.key} view={view} />;
+  }
+  return <Units />;
+}
+
+function Snapshot({ view }: { view: 'clock' | 'kernel' | 'packages' }) {
+  const Status = { clock: ClockStatus, kernel: KernelStatus, packages: PackageStatus }[view];
+  return <Status navigation={<SystemNavigation view={view} hostName={useHostName()} />} />;
+}
+
+function SystemNavigation({ view, hostName, list, readAt }: {
+  view?: 'startup' | 'clock' | 'kernel' | 'packages';
+  hostName: string;
+  list?: SystemdUnitList | undefined;
+  readAt?: Date | undefined;
+}) {
+  const [params] = useSearchParams();
+  const type = effectiveType(params);
+  const count = (kind: string) => list?.units.filter(unit => unit.unit_type === kind).length;
+  return (
+    <ScopeBar
+      crumbs={[{ label: hostName, to: '/' }, { label: 'system' }]}
+      tabs={[
+        {
+          to: '/system', label: 'Units', count: list?.count,
+          current: !view && !['service', 'timer', 'socket'].includes(type),
+        },
+        { to: '/system?type=service', label: 'Services', count: count('service'), current: !view && type === 'service' },
+        { to: '/system?type=timer', label: 'Timers', count: count('timer'), current: !view && type === 'timer' },
+        { to: '/system?type=socket', label: 'Sockets', count: count('socket'), current: !view && type === 'socket' },
+        { to: '/system?view=startup', label: 'Startup', current: view === 'startup' },
+        { to: '/system?view=clock', label: 'Clock', current: view === 'clock' },
+        { to: '/system?view=kernel', label: 'Kernel', current: view === 'kernel' },
+        { to: '/system?view=packages', label: 'Packages', current: view === 'packages' },
+      ]}
+      observedAt={readAt}
+    />
+  );
+}
+
+function Units(): JSX.Element {
   const {
     resource,
     outcome,
@@ -108,6 +168,11 @@ export function SystemList(): JSX.Element {
         </div>
       ) : null}
 
+      <SystemNavigation
+        hostName={hostName}
+        list={resource.status === 'success' ? resource.data : undefined}
+        readAt={resource.status === 'success' ? resource.fetchedAt : undefined}
+      />
       <ResourceView resource={resource} what="unit list" loadingLabel="Reading units…">
         {(list, meta) => {
           const needle = query.trim().toLowerCase();
@@ -123,32 +188,14 @@ export function SystemList(): JSX.Element {
             if (!needle) return true;
             return (
               unit.canonical_id.toLowerCase().includes(needle) ||
-              (unit.description ?? '').toLowerCase().includes(needle)
+              (unit.description ?? '').toLowerCase().includes(needle) ||
+              (type === 'socket' && unit.socket?.listen?.some(({ kind, address }) =>
+                `${kind} ${address}`.toLowerCase().includes(needle)))
             );
           });
 
           return (
             <>
-              <ScopeBar
-                crumbs={[{ label: hostName, to: '/' }, { label: 'system' }]}
-                tabs={[
-                  {
-                    to: '/system',
-                    label: 'Units',
-                    count: list.count,
-                    end: true,
-                    current: type !== 'service',
-                  },
-                  {
-                    to: '/system?type=service',
-                    label: 'Services',
-                    count: list.units.filter((u) => u.unit_type === 'service').length,
-                    current: type === 'service',
-                  },
-                ]}
-                observedAt={meta.fetchedAt}
-              />
-
               {/* The unit list is the one envelope carrying its capability. An unavailable
                   capability and an empty estate are indistinguishable without it. */}
               {list.capability && list.capability.status !== 'available' ? (
@@ -214,12 +261,14 @@ export function SystemList(): JSX.Element {
               <PlateBody>
                 <div className={styles.filters}>
                   <label className={styles.search}>
-                    <span className="visually-hidden">Search units</span>
+                    <span className="visually-hidden">
+                      {type === 'socket' ? 'Search sockets by name, description or listener' : 'Search units'}
+                    </span>
                     <input
                       type="search"
                       value={query}
                       onChange={(event) => setQuery(event.target.value)}
-                      placeholder="Search by unit name or description…"
+                      placeholder={type === 'socket' ? 'Name, description or listener…' : 'Search by unit name or description…'}
                       className={styles.input}
                     />
                   </label>
@@ -260,7 +309,11 @@ export function SystemList(): JSX.Element {
                 <SweepCaveat sweep={list.last_sweep} />
               </PlateBody>
 
-              <DataTable
+              {type === 'timer' && units.length > 0 ? (
+                <TimerOverview list={list} timers={units} readAt={meta.fetchedAt} />
+              ) : type === 'socket' && units.length > 0 ? (
+                <SocketOverview list={list} sockets={units} />
+              ) : <DataTable
                 caption="systemd units"
                 rows={units}
                 rowKey={(row) => row.object_id}
@@ -341,7 +394,7 @@ export function SystemList(): JSX.Element {
                     ),
                   },
                 ]}
-              />
+              />}
               <SweepFoot sweep={list.last_sweep} subject="systemd units" />
           </Plate>
           </>

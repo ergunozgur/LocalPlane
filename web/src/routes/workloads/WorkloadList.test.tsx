@@ -117,7 +117,10 @@ describe('URL-driven group filter', () => {
     expectRow('prometheus');
     expectRow('app-one');
     expectRow('nginx');
-    expectRow('monitoring');
+    expect(screen.getByRole('link', { name: /monitoring container/ }))
+      .toHaveAttribute('href', '/workloads/obj_monitoring');
+    expect(screen.getByRole('link', { name: 'Inspect members of monitoring' }))
+      .toHaveAttribute('href', '/workloads?group=monitoring');
     expect(screen.queryByText(/Showing Compose project/i)).not.toBeInTheDocument();
   });
 

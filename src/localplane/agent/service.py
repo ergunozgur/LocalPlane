@@ -56,6 +56,7 @@ from localplane.agent.docker_direct_attestation import DockerDirectAttestationRe
 from localplane.agent.docker_runtime_owner import DockerRuntimeOwnerCorrelator
 from localplane.agent.providers.base import CommandRunner
 from localplane.agent.providers.storage import COLLECTOR
+from localplane.agent.providers import system, system_clock, system_kernel, system_packages, workload
 from localplane.agent.providers.journal import COLLECTOR as JOURNAL_COLLECTOR
 from localplane.protocol.journal import response as journal_response, validate as validate_journal, valid_service
 from localplane.protocol.diagnostic_policy import load_diagnostic_policy, tcp_target_permitted
@@ -83,7 +84,12 @@ from localplane.agent.providers.linux_route import (
     RouteQuery,
 )
 from localplane.agent.providers.connectivity_route import connectivity_route_provider
-from localplane.agent.providers.connectivity_collector import collect as collect_connectivity, kernel_identity
+from localplane.agent.providers.connectivity_collector import (
+    MAX_INTERFACES,
+    collect as collect_connectivity,
+    kernel_identity,
+)
+from localplane.agent.providers import neighbours, radio
 from localplane.agent.providers.linux_socket_diag import LinuxSocketDiag
 from localplane.agent.providers.systemd import (
     SystemdInvalidUnitName,
@@ -99,9 +105,14 @@ from localplane.protocol.capabilities import (
     CAPABILITY_DOCKER_CONTAINERS_OBSERVE,
     CAPABILITY_HOST_OBSERVE,
     CAPABILITY_STORAGE_OBSERVE,
+    CAPABILITY_SYSTEM_CLOCK,
+    CAPABILITY_SYSTEM_KERNEL,
+    CAPABILITY_SYSTEM_PACKAGES,
     CAPABILITY_NETWORK_INTERFACE_MTU_GUARD,
     CAPABILITY_NETWORK_INTERFACE_SET_MTU,
     CAPABILITY_NETWORK_OBSERVE,
+    CAPABILITY_NETWORK_RADIO_OBSERVE,
+    CAPABILITY_NETWORK_NEIGHBOURS,
     CAPABILITY_NETWORK_PROVIDERS_OBSERVE,
     CAPABILITY_NETWORK_ROUTE_OBSERVE,
     CAPABILITY_SYSTEMD_UNITS_OBSERVE,
@@ -123,6 +134,8 @@ from localplane.protocol.wire import (
 
 TRANSPORT_AF_UNIX = "af_unix"
 _CONNECTIVITY_COLLECTION_SLOT = threading.Lock()
+_RADIO_SLOT = threading.Lock()
+_NEIGHBOUR_SLOT = threading.Lock()
 _DIAGNOSTIC_LIMITER = DiagnosticLimiter()
 
 
@@ -218,6 +231,7 @@ class AgentService:
         self._lifecycle_receipts: dict[str, tuple[str, str, str]] = {}
         self._started_at = _now()
         self._provider = LinuxNetworkProvider(sysfs_net=self._sysfs_net, runner=runner)
+        self._physical_generations: dict[tuple[str, str, int, str, str], str] = {}
         self._providers = NetworkProviderEvidenceCollector(
             runner=runner, docker_socket=self._docker_socket
         )
@@ -247,10 +261,21 @@ class AgentService:
             Method.HOST_IDENTIFY: self._host_identify,
             Method.CAPABILITIES_LIST: self._capabilities_list,
             Method.STORAGE_OBSERVE_FILESYSTEMS: self._storage_observe_filesystems,
+            Method.SYSTEM_OBSERVE_CLOCK: lambda params: self._observe_system(
+                params, CAPABILITY_SYSTEM_CLOCK, system_clock.collect,
+            ),
+            Method.SYSTEM_OBSERVE_KERNEL: lambda params: self._observe_system(
+                params, CAPABILITY_SYSTEM_KERNEL, system_kernel.collect,
+            ),
+            Method.SYSTEM_OBSERVE_PACKAGES: lambda params: self._observe_system(
+                params, CAPABILITY_SYSTEM_PACKAGES, system_packages.collect,
+            ),
             Method.NETWORK_OBSERVE_INTERFACES: self._network_observe_interfaces,
             Method.NETWORK_OBSERVE_PROVIDERS: self._network_observe_providers,
             Method.NETWORK_OBSERVE_ROUTE: self._network_observe_route,
             Method.NETWORK_CONNECTIVITY_OBSERVE: self._connectivity_observe,
+            Method.NETWORK_RADIO_OBSERVE: self._radio_observe,
+            Method.NETWORK_NEIGHBOURS: self._neighbours_observe,
             Method.NETWORK_CONNECTIVITY_ROUTE: self._connectivity_route,
             Method.NETWORK_DIAGNOSTIC_DNS: self._diagnostic_dns,
             Method.NETWORK_DIAGNOSTIC_TCP: self._diagnostic_tcp,
@@ -263,6 +288,7 @@ class AgentService:
             Method.DOCKER_OBSERVE_CONTAINERS: self._docker_observe_containers,
             Method.DOCKER_CONTAINER_LOGS: self._docker_container_logs,
             Method.DOCKER_CONTAINER_STATS: self._docker_container_stats,
+            Method.DOCKER_WORKLOAD_EVIDENCE: self._docker_workload_evidence,
             Method.DOCKER_CONTAINER_LIFECYCLE: self._docker_container_lifecycle,
             Method.SYSTEMD_OBSERVE_UNITS: self._systemd_observe_units,
             Method.SYSTEMD_OBSERVE_UNIT: self._systemd_observe_unit,
@@ -287,6 +313,69 @@ class AgentService:
         except (ValueError, TypeError) as exc:
             raise ProtocolError(ErrorCode.INVALID_PARAMS, "invalid connectivity request", {}) from exc
         return connectivity_wire.unavailable_response()
+
+    def _neighbours_observe(self, params: dict[str, Any]) -> dict[str, Any]:
+        try:
+            request = connectivity_wire.neighbour_request(params)
+        except (ValueError, TypeError):
+            raise ProtocolError(ErrorCode.INVALID_PARAMS, "invalid neighbour request", {}) from None
+        self._require_capability(CAPABILITY_NETWORK_NEIGHBOURS)
+        if not _NEIGHBOUR_SLOT.acquire(blocking=False):
+            return {"status": "busy"}
+        try:
+            target = request["interface"]
+            inventory = self._physical_generations
+            generation = inventory.get((target["observed_at"], target["name"], target["ifindex"],
+                                        target["kind"], target["device_path"]))
+            initial = self._identity()
+            if (not generation or self._instance_id != request["agent_instance_id"]
+                    or initial.host_id != request["host_id"] or initial.boot_id != request["boot_id"]):
+                return {"status": "conflict"}
+            result = neighbours.collect(request, generation, self._sysfs_net)
+            final = self._identity()
+            if (inventory is not self._physical_generations or initial.host_id != final.host_id
+                    or initial.boot_id != final.boot_id):
+                return {"status": "conflict"}
+            return {"host_id": initial.host_id, "agent_instance_id": self._instance_id, **result}
+        except neighbours.Conflict:
+            return {"status": "conflict"}
+        except PermissionError:
+            return {"status": "denied"}
+        except (FileNotFoundError, neighbours.Unsupported):
+            return {"status": "unsupported"}
+        except Exception:
+            return {"status": "unavailable"}
+        finally:
+            _NEIGHBOUR_SLOT.release()
+
+    def _radio_observe(self, params: dict[str, Any]) -> dict[str, Any]:
+        try:
+            target = connectivity_wire.radio_request(params)
+        except (ValueError, TypeError):
+            raise ProtocolError(ErrorCode.INVALID_PARAMS, "invalid radio request", {}) from None
+        self._require_capability(CAPABILITY_NETWORK_RADIO_OBSERVE)
+        if not _RADIO_SLOT.acquire(blocking=False):
+            return {"status": "busy"}
+        try:
+            inventory = self._physical_generations
+            generation = inventory.get((target["observed_at"], target["name"], target["ifindex"],
+                                        target["kind"], target["device_path"]))
+            if not generation:
+                return {"status": "conflict"}
+            initial = self._identity()
+            observation = radio.collect(target, generation, self._sysfs_net)
+            final = self._identity()
+            if (inventory is not self._physical_generations
+                    or initial.host_id != final.host_id or not initial.boot_id or initial.boot_id != final.boot_id
+                    or observation["identity"]["boot_id"] != initial.boot_id):
+                return {"status": "conflict"}
+            return {"host_id": initial.host_id, "agent_instance_id": self._instance_id, **observation}
+        except radio.Conflict:
+            return {"status": "conflict"}
+        except Exception:
+            return {"status": "unavailable"}
+        finally:
+            _RADIO_SLOT.release()
 
     def _connectivity_observe(self, params: dict[str, Any]) -> dict[str, Any]:
         try:
@@ -506,7 +595,21 @@ class AgentService:
         if names is not None and not isinstance(names, list):
             raise ProtocolError(ErrorCode.INVALID_PARAMS, "names must be a list of strings")
         try:
-            batch = self._provider.observe_interfaces(names)
+            if names is None:
+                generations: dict[str, str] = {}
+                batch = self._provider.observe_interfaces(generations=generations)
+                # Replace the entire snapshot, never merge observations across sweeps.
+                snapshot = {}
+                if batch.status == "ok" and len(batch.interfaces) <= MAX_INTERFACES:
+                    for row in batch.interfaces:
+                        f = row.facts
+                        if (f.kind in ("ethernet", "wwan", "wireless") and f.is_physical
+                                and f.ifindex and f.device_path and f.name in generations):
+                            key = (row.observed_at, f.name, f.ifindex, f.kind, f.device_path)
+                            snapshot[key] = generations[f.name]
+                self._physical_generations = snapshot
+            else:
+                batch = self._provider.observe_interfaces(names)
         except InvalidInterfaceName as exc:
             raise ProtocolError(ErrorCode.INVALID_PARAMS, str(exc)) from exc
         except OSError as exc:
@@ -861,6 +964,14 @@ class AgentService:
             "logs": logs,
         }
 
+    def _docker_workload_evidence(self, params: dict[str, Any]) -> dict[str, Any]:
+        if not workload.valid(params):
+            raise ProtocolError(ErrorCode.INVALID_PARAMS, "Invalid workload selection.", {})
+        self._require_capability(CAPABILITY_DOCKER_CONTAINERS_OBSERVE)
+        if self._root != Path("/"):
+            raise ProtocolError(ErrorCode.PROVIDER_ERROR, "Host view unavailable.", {})
+        return {**params, "evidence": workload.COLLECTOR.observe_selected(self, params)}
+
     def _docker_container_stats(self, params: dict[str, Any]) -> dict[str, Any]:
         """One current sample of what a container is using. A snapshot, never a series."""
         _reject_unknown_params(params, {"container_id"}, Method.DOCKER_CONTAINER_STATS)
@@ -1210,6 +1321,12 @@ class AgentService:
             return None
 
     # ------------------------------------------------------------------------- helpers
+
+    def _observe_system(self, params: dict, capability: str, collect: Callable[[], dict]) -> dict:
+        if params != {}:
+            raise ProtocolError(ErrorCode.INVALID_PARAMS, "System observation accepts no parameters.")
+        self._require_capability(capability)
+        return system.COLLECTOR.observe(collect)
 
     def _storage_observe_filesystems(self, params: dict[str, Any]) -> dict[str, Any]:
         _require_no_params(params, Method.STORAGE_OBSERVE_FILESYSTEMS)

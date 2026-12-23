@@ -114,7 +114,7 @@ def test_status_is_backend_liveness_only(client: TestClient):
     body = client.get("/api/v1/status").json()
     assert body["status"] == "ok"
     assert body["database"]["schema_versions"] == [
-        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21
     ]
 
 
@@ -261,13 +261,19 @@ def test_capabilities_are_live_and_carry_their_status(client: TestClient):
     capabilities = {c["capability"]: c for c in body["capabilities"]}
     assert set(capabilities) == {
         "storage.filesystems.observe",
+        "system.clock.observe",
+        "system.kernel.observe",
+        "system.packages.observe",
         "host.observe",
         "network.observe",
         "network.providers.observe",
         "network.route.observe",
         "network.connectivity.observe",
+        "network.radio.observe",
+        "network.neighbours.observe",
         "network.interface.set_mtu",
         "network.interface.mtu_guard",
+        "network.profile.ipv4_static",
         "docker.containers.observe",
         "docker.container.lifecycle",
         "systemd.units.observe",
@@ -296,6 +302,7 @@ def test_only_the_declared_capabilities_describe_mutating_mechanisms(client: Tes
     assert mutating == {
         "network.interface.set_mtu",
         "network.interface.mtu_guard",
+        "network.profile.ipv4_static",
         "docker.container.lifecycle",
         "systemd.service.lifecycle",
     }
@@ -316,13 +323,19 @@ def test_capabilities_fall_back_to_what_was_recorded_and_say_so(
         assert body["error"]["code"] == "agent_unavailable"
         assert {c["capability"] for c in body["capabilities"]} == {
             "storage.filesystems.observe",
+            "system.clock.observe",
+            "system.kernel.observe",
+            "system.packages.observe",
             "host.observe",
             "network.observe",
             "network.providers.observe",
             "network.route.observe",
             "network.connectivity.observe",
+            "network.radio.observe",
+            "network.neighbours.observe",
             "network.interface.set_mtu",
             "network.interface.mtu_guard",
+            "network.profile.ipv4_static",
             "docker.containers.observe",
             "docker.container.lifecycle",
             "systemd.units.observe",
@@ -486,14 +499,21 @@ def test_a_targeted_read_does_not_replace_the_latest_inventory_sweep(client: Tes
 def test_the_openapi_document_describes_every_endpoint(client: TestClient):
     document = client.get("/openapi.json").json()
     description = document["info"]["description"]
-    assert "Exactly two endpoints in this API can result in a host write" in description
+    assert "Six endpoints in this API can result in a host write" in description
+    assert "POST /api/v1/runs/{id}/profile-apply" in description
+    assert "POST /api/v1/runs/{id}/profile-keep" in description
     assert "POST /api/v1/runs/{id}/apply" in description
     assert "POST /api/v1/changes/{id}/recovery/retry" in description
+    assert "POST /api/v1/runs/{id}/operator-apply" in description
+    assert "POST /api/v1/changes/{id}/recovery/operator-retry" in description
     assert "systemd to start, stop or restart one validated service unit" in description
     assert "Exactly one endpoint" not in description
     paths = document["paths"]
     assert set(paths) == {
         "/api/v1/storage/filesystems/observe",
+        "/api/v1/system/clock/observe",
+        "/api/v1/system/kernel/observe",
+        "/api/v1/system/packages/observe",
         "/api/v1/session",
         "/api/v1/status",
         "/api/v1/installation",
@@ -501,12 +521,20 @@ def test_the_openapi_document_describes_every_endpoint(client: TestClient):
         "/api/v1/agent",
         "/api/v1/agent/capabilities",
         "/api/v1/network/interfaces",
+        "/api/v1/network/traffic",
         "/api/v1/network/interfaces/{object_id}",
         "/api/v1/network/interfaces/{object_id}/evidence",
         "/api/v1/network/interfaces/{object_id}/connectivity",
+        "/api/v1/network/interfaces/{object_id}/radio",
+        "/api/v1/network/interfaces/{object_id}/neighbours",
         "/api/v1/network/interfaces/{object_id}/connectivity/observations/refresh",
         "/api/v1/network/interfaces/{object_id}/connectivity/route",
         "/api/v1/network/interfaces/{object_id}/connectivity/diagnostics",
+        "/api/v1/network/interfaces/{object_id}/connectivity/profile/preview",
+        "/api/v1/network/interfaces/{object_id}/connectivity/profile/plan",
+        "/api/v1/runs/{run_id}/profile-status",
+        "/api/v1/runs/{run_id}/profile-apply",
+        "/api/v1/runs/{run_id}/profile-keep",
         "/api/v1/network/interfaces/{object_id}/provenance",
         "/api/v1/network/interfaces/{object_id}/protection",
         "/api/v1/network/interfaces/{object_id}/adopt",
@@ -515,6 +543,7 @@ def test_the_openapi_document_describes_every_endpoint(client: TestClient):
         "/api/v1/network/interfaces/{object_id}/intent/history",
         "/api/v1/network/interfaces/{object_id}/intent/revise",
         "/api/v1/network/interfaces/{object_id}/intent/adopt-runtime",
+        "/api/v1/network/interfaces/{object_id}/operator-intent",
         "/api/v1/network/interfaces/{object_id}/reconciliation",
         "/api/v1/network/observations/refresh",
         "/api/v1/docker/containers",
@@ -522,6 +551,8 @@ def test_the_openapi_document_describes_every_endpoint(client: TestClient):
         "/api/v1/docker/containers/observations/refresh",
         "/api/v1/docker/containers/{object_id}/logs",
         "/api/v1/docker/containers/{object_id}/stats",
+        "/api/v1/docker/containers/{object_id}/evidence",
+        "/api/v1/systemd/startup-audit",
         "/api/v1/systemd/units",
         "/api/v1/systemd/units/{object_id}",
         "/api/v1/systemd/units/{object_id}/journal",
@@ -529,8 +560,11 @@ def test_the_openapi_document_describes_every_endpoint(client: TestClient):
         "/api/v1/management-path",
         "/api/v1/management-path/observations/refresh",
         "/api/v1/observations/sweeps",
+        "/api/v1/observations/sweeps/compare",
         "/api/v1/findings",
         "/api/v1/findings/{finding_id}",
+        "/api/v1/history/runs",
+        "/api/v1/history/changes",
         "/api/v1/runs",
         "/api/v1/runs/{run_id}",
         "/api/v1/runs/{run_id}/preview",
@@ -538,6 +572,7 @@ def test_the_openapi_document_describes_every_endpoint(client: TestClient):
         "/api/v1/runs/{run_id}/confirm",
         "/api/v1/runs/{run_id}/self-impact-override",
         "/api/v1/runs/{run_id}/apply",
+        "/api/v1/runs/{run_id}/operator-apply",
         "/api/v1/runs/{run_id}/guard/keep",
         "/api/v1/changes",
         "/api/v1/changes/recovery-holds",
@@ -545,9 +580,34 @@ def test_the_openapi_document_describes_every_endpoint(client: TestClient):
         "/api/v1/changes/{change_id}/recovery/confirm",
         "/api/v1/changes/{change_id}/recovery/assess",
         "/api/v1/changes/{change_id}/recovery/retry",
+        "/api/v1/changes/{change_id}/recovery/operator-retry",
+        "/api/v1/changes/{change_id}/recovery/operator-release",
+        "/api/v1/changes/{change_id}/recovery/profile-inspect",
+        "/api/v1/changes/{change_id}/recovery/profile-release",
         "/api/v1/changes/{change_id}/recovery/resolve",
     }
     assert set(paths["/api/v1/installation"]) == {"get"}
+    decision = paths["/api/v1/network/interfaces/{object_id}/operator-intent"]["post"]
+    assert decision["security"] == [{"BrowserSession": []}]
+    assert decision["requestBody"]["required"]
+    for path, model in (
+        ("/api/v1/runs/{run_id}/operator-apply", "Run"),
+        ("/api/v1/network/interfaces/{object_id}/connectivity/profile/plan", "Status"),
+        ("/api/v1/runs/{run_id}/profile-apply", "Status"),
+        ("/api/v1/runs/{run_id}/profile-keep", "Status"),
+        ("/api/v1/changes/{change_id}/recovery/operator-retry", "Change"),
+        ("/api/v1/changes/{change_id}/recovery/operator-release", "Change"),
+        ("/api/v1/changes/{change_id}/recovery/profile-inspect", "ProfileInspection"),
+        ("/api/v1/changes/{change_id}/recovery/profile-release", "Change"),
+    ):
+        operation = paths[path]["post"]
+        assert operation["security"] == [{"BrowserSession": []}]
+        assert operation["requestBody"]["required"]
+        assert operation["responses"]["200"]["content"]["application/json"]["schema"] == {
+            "$ref": f"#/components/schemas/{model}"}
+        if model in ("Change", "ProfileInspection"):
+            assert any(p["in"] == "header" and p["name"] == "If-Recovery-Revision"
+                       and p["required"] for p in operation["parameters"])
     assess = paths["/api/v1/changes/{change_id}/recovery/assess"]["post"]
     assert "requestBody" not in assess
     assert {(item["name"], item["in"]) for item in assess["parameters"]} == {
@@ -556,7 +616,7 @@ def test_the_openapi_document_describes_every_endpoint(client: TestClient):
 
 
 def test_every_endpoint_that_is_not_a_get_is_named(client: TestClient):
-    """Twenty-six endpoints are not exclusively a `GET`, and exactly two can change the host.
+    """Only apply and recovery retry, including their operator variants, can write the host.
 
     Most of them change nothing at all. **Four read the host and record or return what
     they saw** — the interface sweep, container sweep, systemd sweep, and management-path
@@ -568,7 +628,7 @@ def test_every_endpoint_that_is_not_a_get_is_named(client: TestClient):
     object points at; creating a Run publishes a plan, confirming one records that somebody
     satisfied the confirmation it requires, and cancelling one ends it before any boundary.
 
-    **Two of them can write, and the count did not go up with the connection guard.**
+    **The operator variants take an explicit decision, not a new target or command.**
     `apply` executes a published plan; `recovery/retry` re-attempts the end state of a change
     that could not be settled, and it is a write path because completing a recovery may
     genuinely require one — but it looks first, and it dispatches nothing unless a fresh
@@ -609,7 +669,8 @@ def test_every_endpoint_that_is_not_a_get_is_named(client: TestClient):
     Connectivity adds passive collection, numeric kernel route lookup and explicitly
     authorized DNS/TCP diagnostics. Diagnostics can send packets, not change host
     configuration; they are not a generic command or a second configuration write path.
-    The document lists exactly these twenty-six so another cannot appear unnoticed, and
+    The profile preview compares a draft to stored evidence without dispatch.
+    The document lists these routes explicitly so another cannot appear unnoticed, and
     the assertion is an equality rather than a containment for that reason.
 
     There is still deliberately no `/execute`, no `/operations/{name}/execute`, no generic
@@ -625,30 +686,46 @@ def test_every_endpoint_that_is_not_a_get_is_named(client: TestClient):
     }
     assert non_get == {
         "/api/v1/storage/filesystems/observe": ["post"],
+        "/api/v1/system/clock/observe": ["post"],
+        "/api/v1/system/kernel/observe": ["post"],
+        "/api/v1/system/packages/observe": ["post"],
         "/api/v1/session": ["delete", "get", "post"],
         "/api/v1/network/observations/refresh": ["post"],
         "/api/v1/network/interfaces/{object_id}/connectivity/observations/refresh": ["post"],
         "/api/v1/network/interfaces/{object_id}/connectivity/route": ["post"],
+        "/api/v1/network/interfaces/{object_id}/radio": ["post"],
+        "/api/v1/network/interfaces/{object_id}/neighbours": ["post"],
         "/api/v1/network/interfaces/{object_id}/connectivity/diagnostics": ["post"],
+        "/api/v1/network/interfaces/{object_id}/connectivity/profile/preview": ["post"],
+        "/api/v1/network/interfaces/{object_id}/connectivity/profile/plan": ["post"],
+        "/api/v1/runs/{run_id}/profile-apply": ["post"],
+        "/api/v1/runs/{run_id}/profile-keep": ["post"],
         "/api/v1/docker/containers/observations/refresh": ["post"],
         "/api/v1/systemd/observations/refresh": ["post"],
         "/api/v1/systemd/units/{object_id}/journal": ["post"],
         "/api/v1/docker/containers/{object_id}/logs": ["post"],
         "/api/v1/docker/containers/{object_id}/stats": ["post"],
+        "/api/v1/docker/containers/{object_id}/evidence": ["post"],
         "/api/v1/management-path/observations/refresh": ["post"],
         "/api/v1/network/interfaces/{object_id}/adopt": ["post"],
         "/api/v1/network/interfaces/{object_id}/release": ["post"],
         "/api/v1/network/interfaces/{object_id}/intent/revise": ["post"],
         "/api/v1/network/interfaces/{object_id}/intent/adopt-runtime": ["post"],
+        "/api/v1/network/interfaces/{object_id}/operator-intent": ["post"],
         "/api/v1/runs": ["get", "post"],
         "/api/v1/runs/{run_id}/cancel": ["post"],
         "/api/v1/runs/{run_id}/confirm": ["post"],
         "/api/v1/runs/{run_id}/apply": ["post"],
+        "/api/v1/runs/{run_id}/operator-apply": ["post"],
         "/api/v1/runs/{run_id}/guard/keep": ["post"],
         "/api/v1/runs/{run_id}/self-impact-override": ["post"],
         "/api/v1/changes/{change_id}/recovery/confirm": ["post"],
         "/api/v1/changes/{change_id}/recovery/assess": ["post"],
         "/api/v1/changes/{change_id}/recovery/retry": ["post"],
+        "/api/v1/changes/{change_id}/recovery/operator-retry": ["post"],
+        "/api/v1/changes/{change_id}/recovery/operator-release": ["post"],
+        "/api/v1/changes/{change_id}/recovery/profile-inspect": ["post"],
+        "/api/v1/changes/{change_id}/recovery/profile-release": ["post"],
         "/api/v1/changes/{change_id}/recovery/resolve": ["post"],
     }
 

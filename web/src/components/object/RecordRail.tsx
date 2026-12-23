@@ -12,10 +12,9 @@
  * shorter history. A timeline with a silent hole in it is worse than no timeline: it invites
  * the reader to conclude that nothing happened.
  */
-import { useCallback, useMemo, useState } from 'react';
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { endpoints } from '@/api/endpoints';
-import { useResource } from '@/hooks/useResource';
 import { Plate, PlateFoot, PlateHead } from '@/components/primitives/Plate';
 import { Timeline, type TickEntry } from '@/components/semantic/Timeline';
 import { Empty } from '@/components/states/SurfaceState';
@@ -23,48 +22,66 @@ import { FilterChips } from '@/components/primitives/FilterChips';
 import { changeUrl, findingUrl, runUrl } from '@/domain/recordLink';
 import { changeResult, findingStatus, runState } from '@/domain/vocabulary';
 import { formatTimestamp } from '@/domain/format';
+import { recordId, type RecordScope, useRecordRead } from './recordEvidence';
+import { FindingBasis, RunTrail, SelectedRun } from './RunTrail';
 import styles from './RecordRail.module.css';
 
 const RECORD_LIMIT = 12;
 type RecordKind = 'findings' | 'changes' | 'runs';
 
-export function RecordRail({ objectId, objectName }: { objectId: string; objectName: string }): JSX.Element {
-  // A new object must never render the previous object's data or filter, even before effects run.
-  return <ObjectRecord key={objectId} objectId={objectId} objectName={objectName} />;
+interface RailProps {
+  objectId: string;
+  objectName: string;
+  scope?: RecordScope;
 }
 
-function ObjectRecord({ objectId, objectName }: { objectId: string; objectName: string }): JSX.Element {
-  const [filter, setFilter] = useState('');
-  const { resource: findings } = useResource(
+export function RecordRail(props: RailProps): JSX.Element {
+  // A new object must never render the previous object's data or filter, even before effects run.
+  return <ObjectRecord key={JSON.stringify([props.scope?.hostId, props.objectId])} {...props} />;
+}
+
+function ObjectRecord({ objectId, objectName, scope }: RailProps): JSX.Element {
+  const [localFilter, setFilter] = useState('');
+  const filter = scope?.filter ?? localFilter;
+  const findings = useRecordRead(
     `findings:object:${objectId}:all:${RECORD_LIMIT}`,
-    useCallback(
-      (signal) => endpoints.findings({ object_id: objectId, status: 'all', limit: RECORD_LIMIT }, { signal }),
-      [objectId],
-    ),
+    (signal) => endpoints.findings({ object_id: objectId, status: 'all', limit: RECORD_LIMIT }, { signal }),
   );
-  const { resource: changes } = useResource(
+  const changes = useRecordRead(
     `changes:object:${objectId}:${RECORD_LIMIT}`,
-    useCallback(
-      (signal) => endpoints.changes({ object_id: objectId, limit: RECORD_LIMIT }, { signal }),
-      [objectId],
-    ),
+    (signal) => endpoints.changes({ object_id: objectId, limit: RECORD_LIMIT }, { signal }),
   );
-  const { resource: runs } = useResource(
+  const runs = useRecordRead(
     `runs:object:${objectId}:all:${RECORD_LIMIT}`,
-    useCallback(
-      (signal) => endpoints.runs({ object_id: objectId, state: 'all', limit: RECORD_LIMIT }, { signal }),
-      [objectId],
-    ),
+    (signal) => endpoints.runs({ object_id: objectId, state: 'all', limit: RECORD_LIMIT }, { signal }),
   );
 
-  const records = useMemo(() => {
-    const collected: { kind: RecordKind; sort: string; entry: TickEntry }[] = [];
+  function collect() {
+    const collected: { kind: RecordKind; sort: string; entry: TickEntry; intent?: string | undefined }[] = [];
+    const gaps = new Set<RecordKind>();
+    function scoped<T extends { object_id: string; host_id?: string }>(
+      kind: RecordKind, host: string, rows: T[], id: (row: T) => string,
+    ): T[] {
+      if (!scope) return rows;
+      if (host !== scope.hostId || objectId !== scope.objectId) {
+        gaps.add(kind);
+        return [];
+      }
+      return rows.filter(row => {
+        const valid = row.object_id === objectId && ((kind === 'changes' && row.host_id === undefined) || row.host_id === host)
+          && recordId(id(row)) && (kind !== 'changes' || id(row) !== 'recovery-holds')
+          && rows.filter(other => id(row) === id(other)).length === 1;
+        if (!valid) gaps.add(kind);
+        return valid;
+      });
+    }
 
-    if (findings.status === 'success') {
-      for (const finding of findings.data.findings) {
+    if (findings.data) {
+      for (const finding of scoped('findings', findings.data.host_id, findings.data.findings, f => f.finding_id)) {
         const state = findingStatus(finding.status);
         collected.push({
           kind: 'findings',
+          intent: finding.evidence?.intent_id,
           sort: finding.first_seen_at,
           entry: {
             id: `finding-${finding.finding_id}`,
@@ -73,6 +90,7 @@ function ObjectRecord({ objectId, objectName }: { objectId: string; objectName: 
             what: (
               <>
                 <Link to={findingUrl(finding.finding_id)}>{finding.summary}</Link>
+                {scope ? <FindingBasis finding={finding} scope={scope} /> : null}
               </>
             ),
             note: `Finding · ${state.label} · ${finding.finding_type.replace(/_/g, ' ')}${finding.resolution ? ` · ${finding.resolution.replace(/_/g, ' ')}` : ''}`,
@@ -81,8 +99,8 @@ function ObjectRecord({ objectId, objectName }: { objectId: string; objectName: 
       }
     }
 
-    if (changes.status === 'success') {
-      for (const change of changes.data.changes) {
+    if (changes.data) {
+      for (const change of scoped('changes', changes.data.host_id, changes.data.changes, c => c.change_id)) {
         const outcome = changeResult(change.result);
         collected.push({
           kind: 'changes',
@@ -95,6 +113,7 @@ function ObjectRecord({ objectId, objectName }: { objectId: string; objectName: 
               <>
                 <Link to={changeUrl(change.change_id)}>{change.operation}</Link>
                 {change.field ? <> · {change.field}</> : null}
+                {scope ? <RunTrail runId={change.run_id} changeId={change.change_id} /> : null}
               </>
             ),
             note: `Change · ${outcome.label} · host effect ${change.host_effect.replace(/_/g, ' ')}`,
@@ -103,8 +122,8 @@ function ObjectRecord({ objectId, objectName }: { objectId: string; objectName: 
       }
     }
 
-    if (runs.status === 'success') {
-      for (const run of runs.data.runs) {
+    if (runs.data) {
+      for (const run of scoped('runs', runs.data.host_id, runs.data.runs, r => r.run_id)) {
         // Runs and Changes are distinct records. A Change may be unread or outside its
         // source's bound; never hide a Run merely because it crossed the write boundary.
         collected.push({
@@ -117,7 +136,8 @@ function ObjectRecord({ objectId, objectName }: { objectId: string; objectName: 
             what: (
               <>
                 <Link to={runUrl(run.run_id)}>{run.operation}</Link>
-                {run.change_id ? <> · <Link to={changeUrl(run.change_id)}>Change record</Link></> : null}
+                {scope ? <RunTrail runId={run.run_id} changeId={run.change_id} previewId={run.preview.preview_id} />
+                  : run.change_id ? <> · <Link to={changeUrl(run.change_id)}>Change record</Link></> : null}
               </>
             ),
             note: `Run · ${runState(run.state).label} · host effect ${run.host_effect.replace(/_/g, ' ')}`,
@@ -126,15 +146,21 @@ function ObjectRecord({ objectId, objectName }: { objectId: string; objectName: 
       }
     }
 
-    return collected.sort((a, b) => Date.parse(b.sort) - Date.parse(a.sort)
-      || a.entry.id.localeCompare(b.entry.id));
-  }, [findings, changes, runs]);
+    return { gaps, records: collected.sort((a, b) => Date.parse(b.sort) - Date.parse(a.sort)
+      || a.entry.id.localeCompare(b.entry.id)) };
+  }
 
-  const sources = [{ label: 'findings', resource: findings }, { label: 'changes', resource: changes }, { label: 'runs', resource: runs }];
+  const { records, gaps } = collect();
+  const sources = [
+    { label: 'findings', ...findings },
+    { label: 'changes', ...changes },
+    { label: 'runs', ...runs },
+  ] as const;
   const unread = sources.filter(({ resource }) => resource.status === 'failed');
   const pending = sources.filter(({ resource }) => resource.status === 'loading');
   const refreshing = sources.filter(({ resource }) => resource.status === 'success' && resource.refreshing);
-  const filtered = records.filter((record) => !filter || record.kind === filter);
+  const filtered = records.filter(record => !filter || (record.kind === filter
+    && (!scope?.intentId || record.intent === scope.intentId)));
   const entries = filtered.slice(0, RECORD_LIMIT).map((record) => record.entry);
 
   return (
@@ -142,7 +168,7 @@ function ObjectRecord({ objectId, objectName }: { objectId: string; objectName: 
       <PlateHead title="Machine record" level={3} asOf={objectName} />
       <div className={styles.body}>
         <div className={styles.filters}>
-          <FilterChips legend="Record kind" value={filter} onChange={setFilter} options={[
+          <FilterChips legend="Record kind" value={filter} onChange={scope?.selectFilter ?? setFilter} options={[
             { value: '', label: 'All' },
             { value: 'findings', label: 'Findings' },
             { value: 'runs', label: 'Runs' },
@@ -150,15 +176,24 @@ function ObjectRecord({ objectId, objectName }: { objectId: string; objectName: 
           ]} />
         </div>
         <p className={styles.coverage}>
-          Up to {RECORD_LIMIT} per source: Runs and Changes by creation, Findings (open and resolved) by episode opening. Not exhaustive history.
+          This object · up to {RECORD_LIMIT} per source, {RECORD_LIMIT} combined on screen. Runs and Changes by creation, Findings (open and resolved) by episode opening. Not exhaustive history.
         </p>
+        {scope?.intentId ? <div className={styles.coverage}>
+          Only loaded Findings citing <code>{scope.intentId}</code>.
+          <button type="button" className={styles.retry} onClick={() => scope.selectFilter('findings')}>Clear intent filter</button>
+        </div> : null}
         <p className={styles.coverage} role="status">
           Showing {entries.length} of {filtered.length} loaded {filter || 'records'}.
           {filtered.length > RECORD_LIMIT ? ' Select a kind to inspect its loaded records.' : ''}
         </p>
+        {scope ? <SelectedRun scope={scope} /> : null}
         {entries.length > 0 ? <Timeline entries={entries} /> : null}
 
-        {entries.length === 0 && pending.length === 0 && unread.length === 0 ? (
+        {gaps.size ? <div className={styles.unread} role="status">Unmatched or ambiguous records excluded.
+          {sources.map(({ label, resource, refresh }) => gaps.has(label) && resource.status === 'success'
+            ? <button type="button" className={styles.retry} key={label} onClick={refresh}>Retry {label}</button> : null)}
+        </div> : null}
+        {entries.length === 0 && pending.length === 0 && unread.length === 0 && !gaps.size ? (
           <Empty
             title="No loaded records"
             explanation="No records match this view in the bounded reads. This does not establish that nothing happened to the object."
@@ -173,8 +208,11 @@ function ObjectRecord({ objectId, objectName }: { objectId: string; objectName: 
             The {unread.map((source) => source.label).join(' and ')} {unread.length === 1 ? 'stream' : 'streams'} could not be
             read, so this timeline is incomplete. What is shown is real; what is missing is
             unknown.
-            {unread.map(({ label, resource }) => resource.status === 'failed' ? (
-              <button className={styles.retry} type="button" key={label} onClick={resource.retry}>Retry {label}</button>
+            {unread.map(({ label, resource, earlier }) => resource.status === 'failed' ? (
+              <div key={label}>
+                {earlier ? `Showing earlier ${label}.` : null}
+                <button className={styles.retry} type="button" onClick={resource.retry}>Retry {label}</button>
+              </div>
             ) : null)}
           </div>
         ) : null}

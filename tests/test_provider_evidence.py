@@ -490,6 +490,7 @@ def test_reading_the_providers_is_not_a_mutating_operation(
     assert mutating == {
         "network.interface.set_mtu",
         "network.interface.mtu_guard",
+        "network.profile.ipv4_static",
         "docker.container.lifecycle",
         # Passively detected in Part A; it has no mutating protocol method yet.
         "systemd.service.lifecycle",

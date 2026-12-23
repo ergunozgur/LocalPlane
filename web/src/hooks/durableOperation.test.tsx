@@ -21,6 +21,24 @@ function controller(load = vi.fn<() => Promise<Record>>().mockResolvedValue({ ve
 const flush = async () => { await act(async () => { await Promise.resolve(); }); };
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); sessionStorage.clear(); });
 
+it('distinguishes a current accepted GET from retained data after a discarded read on reattach', async () => {
+  const c = controller(vi.fn().mockResolvedValue({ version: 2, active: false }));
+  const view = renderHook(() => c.useController('same'));
+  await flush();
+  expect.soft(view.result.current.readCurrent).toBe(true);
+  view.unmount();
+
+  c.load.mockResolvedValueOnce({ version: 1, active: false });
+  const reopened = renderHook(() => c.useController('same'));
+  await flush();
+  expect(reopened.result.current.data?.version).toBe(2);
+  expect(reopened.result.current.readError).toBeNull();
+  expect.soft(reopened.result.current.readCurrent).toBe(false);
+  act(() => reopened.result.current.refresh());
+  await flush();
+  expect(reopened.result.current.readCurrent).toBe(true);
+});
+
 it('allows GET while action is pending, ignores an older action response and retains inputs/data on read loss', async () => {
   const c = controller(); const { result } = renderHook(() => c.useController('same'));
   await flush(); const write = deferred<Record>();
@@ -194,7 +212,7 @@ it('a late action cannot resurrect an authoritatively missing record or erase wr
   const missing = new ApiError({ kind: 'backend', status: 404, code: 'run_not_found', path: '/runs/same', message: 'No such Run' });
   const load = vi.fn<() => Promise<Record>>().mockResolvedValue({ version: 1, active: false });
   const key = `missing-order-${++sequence}`;
-  const useController = durableOperation<Record>({ key: () => key, load, compare: (a, b) => a.version - b.version, watch: () => true, recordNotFound: (cause) => cause === missing });
+  const useController = durableOperation<Record>({ key: () => key, load, compare: (a, b) => a.version - b.version, watch: () => true, recordNotFound: (cause) => cause === missing, keepOrderOnNotFound: true });
   const view = renderHook(() => useController('same')); await flush();
   const write = deferred<Record>();
   act(() => { void view.result.current.act('Apply', () => write.promise); });

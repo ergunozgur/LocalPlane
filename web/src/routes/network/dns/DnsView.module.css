@@ -1,0 +1,19 @@
+.grid {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  align-items: start;
+  gap: var(--sp-4);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.grid > section:first-child { grid-column: span 7; }
+.grid > section:last-child { grid-column: span 5; }
+.grid table { min-width: 28rem; }
+.grid td { vertical-align: top; }
+.grid dl > div { grid-template-columns: minmax(0, 8rem) minmax(0, 1fr); }
+.grid dt { white-space: normal; }
+.grid a { font-size: 12px; }
+
+@media (max-width: 960px) {
+  .grid > section:first-child, .grid > section:last-child { grid-column: span 12; }
+}

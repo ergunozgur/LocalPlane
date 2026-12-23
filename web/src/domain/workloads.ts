@@ -14,7 +14,7 @@
  *   com.docker.compose.container-number      which replica of that part
  *   com.docker.compose.project.config_files  the declaration it came from
  *   com.docker.compose.project.working_dir   where that declaration lives
- *   com.docker.compose.config-hash           the digest of the declaration applied
+ *   com.docker.compose.config-hash           per-service configuration metadata
  *
  * A container with no project label is not forced into a group.
  */
@@ -37,7 +37,7 @@ export interface ContainerGroup {
   readonly origin: ContainerGroupOrigin;
   readonly containers: readonly DockerContainer[];
   readonly running: number;
-  /** The declaration Compose reported for this project, when one was labelled. */
+  /** Shared labels only when present and identical on every stored record. */
   readonly configFile: string | null;
   readonly workingDir: string | null;
   readonly configHash: string | null;
@@ -68,12 +68,16 @@ export function containerMembershipCounts(
   };
 }
 
-function first(containers: readonly DockerContainer[], label: string): string | null {
-  for (const container of containers) {
-    const value = container.labels[label];
-    if (value) return value;
-  }
-  return null;
+// Docker provider keeps at most 512 Unicode code points plus a truncation marker.
+// Never join on a clipped prefix, or trim distinct non-empty identifiers together.
+export function composeLabel(value: string | undefined): string | null {
+  if (!value?.trim() || (value.length > 512 && Array.from(value).length > 512)) return null;
+  return value;
+}
+
+function sharedLabel(containers: readonly DockerContainer[], label: string): string | null {
+  const value = composeLabel(containers[0]?.labels[label]);
+  return value && containers.every(c => c.labels[label] === value) ? value : null;
 }
 
 /**
@@ -90,7 +94,7 @@ export function groupContainers(
   const standalone: DockerContainer[] = [];
 
   for (const container of containers) {
-    const project = container.labels[LABEL_PROJECT];
+    const project = composeLabel(container.labels[LABEL_PROJECT]);
     if (project) {
       const existing = byProject.get(project);
       if (existing) existing.push(container);
@@ -126,11 +130,11 @@ function buildContainerGroup(
   const ordered = [...containers].sort((a, b) => {
     const sa = a.labels[LABEL_SERVICE] ?? a.name;
     const sb = b.labels[LABEL_SERVICE] ?? b.name;
-    return sa.localeCompare(sb) || a.name.localeCompare(b.name);
+    return sa.localeCompare(sb) || a.name.localeCompare(b.name) || compare(a.object_id, b.object_id);
   });
 
   const services = [
-    ...new Set(ordered.map((c) => c.labels[LABEL_SERVICE]).filter((v): v is string => Boolean(v))),
+    ...new Set(ordered.map((c) => composeLabel(c.labels[LABEL_SERVICE])).filter((v) => v !== null)),
   ];
   const networks = [
     ...new Set(ordered.flatMap((c) => c.networks.map((n) => n.name))),
@@ -142,25 +146,72 @@ function buildContainerGroup(
     origin,
     containers: ordered,
     running: ordered.filter((c) => c.runtime.state === 'running').length,
-    configFile: first(ordered, LABEL_CONFIG_FILES),
-    workingDir: first(ordered, LABEL_WORKING_DIR),
-    configHash: first(ordered, LABEL_CONFIG_HASH),
+    configFile: sharedLabel(ordered, LABEL_CONFIG_FILES),
+    workingDir: sharedLabel(ordered, LABEL_WORKING_DIR),
+    configHash: sharedLabel(ordered, LABEL_CONFIG_HASH),
     services,
     networks,
   };
 }
 
-/** Compose grouping evidence for a container detail breadcrumb. */
+/** Only run for the selected project. The newest observation can be a targeted
+ * read: an inventory ID match alone doesn't date the labels on that object. */
+export function composeEvidence(records: readonly DockerContainer[], sweep: Sweep | null) {
+  const latest = new Set(records.filter(c => sweep?.sweep_id &&
+    c.observed_in_latest_sweep === true && c.observation?.sweep_id === sweep.sweep_id));
+  const names = new Map<string, Set<string>>();
+  for (const c of records) {
+    const ids = names.get(c.name) ?? new Set<string>();
+    ids.add(c.object_id);
+    names.set(c.name, ids);
+  }
+
+  // Compare whole labels independently. Never manufacture a files/directory
+  // pair across rows, expose raw paths or treat service hashes as project IDs.
+  function origins(label: string) {
+    const variants = new Map<string, number>();
+    const inInventory = new Set<string>();
+    let unknown = 0;
+    for (const c of records) {
+      const value = composeLabel(c.labels[label]);
+      if (!value) {
+        unknown++;
+        continue;
+      }
+      if (!variants.has(value)) variants.set(value, variants.size + 1);
+      if (latest.has(c)) inInventory.add(value);
+    }
+    return {
+      count: variants.size, latest: inInventory.size, unknown,
+      reference(c: DockerContainer) {
+        const raw = c.labels[label];
+        const value = composeLabel(raw);
+        return value ? `#${variants.get(value)}` : raw?.trim() ? 'truncated' : 'missing';
+      },
+    };
+  }
+
+  return {
+    sweep, latest,
+    files: origins(LABEL_CONFIG_FILES),
+    directories: origins(LABEL_WORKING_DIR),
+    sameName: (c: DockerContainer) => (names.get(c.name)?.size ?? 0) > 1,
+  };
+}
+
+/** Keep the recorded project label visible on detail, including the provider's
+ * truncation marker. Only complete labels can resolve to a list group. */
 export function containerGroupOf(container: DockerContainer): {
   name: string;
   origin: ContainerGroupOrigin;
   service: string | null;
 } {
-  const project = container.labels[LABEL_PROJECT];
+  const raw = container.labels[LABEL_PROJECT];
+  const project = raw?.trim() ? raw : null;
   return {
     name: project ?? container.name,
     origin: project ? 'compose' : 'standalone',
-    service: container.labels[LABEL_SERVICE] ?? null,
+    service: composeLabel(container.labels[LABEL_SERVICE]),
   };
 }
 
@@ -200,30 +251,37 @@ export function engineFacts(sweep: Sweep | null, containers: readonly DockerCont
 }
 
 export interface ImageInUse {
-  readonly reference: string;
+  readonly key: string;
   readonly imageId: string | null;
-  readonly usedBy: readonly string[];
+  readonly consumers: readonly DockerContainer[];
 }
 
-/**
- * The images these containers run from.
- *
- * Derived from the containers themselves, because there is no image endpoint. That means it
- * is honestly "images in use", not the daemon's image list: an image pulled but not running
- * cannot appear here, and neither can a size, since nothing reports one.
- */
+/** Only an exact Engine ID joins records. References belong to individual containers. */
 export function imagesInUse(containers: readonly DockerContainer[]): readonly ImageInUse[] {
-  const byReference = new Map<string, { imageId: string | null; usedBy: string[] }>();
+  const groups = new Map<string, { imageId: string | null; consumers: DockerContainer[] }>();
   for (const container of containers) {
-    const reference = container.image.reference;
-    if (!reference) continue;
-    const existing = byReference.get(reference);
-    if (existing) existing.usedBy.push(container.name);
-    else byReference.set(reference, { imageId: container.image.image_id, usedBy: [container.name] });
+    const id = container.image.image_id;
+    const imageId = id?.trim() ? id : null;
+    // Unknown IDs establish neither sharing nor a distinct image count.
+    const key = imageId === null ? `unknown:${container.object_id}` : `id:${imageId}`;
+    const group = groups.get(key);
+    if (group) group.consumers.push(container);
+    else groups.set(key, { imageId, consumers: [container] });
   }
-  return [...byReference.entries()]
-    .map(([reference, value]) => ({ reference, imageId: value.imageId, usedBy: value.usedBy }))
-    .sort((a, b) => a.reference.localeCompare(b.reference));
+
+  const rows = [...groups].map(([key, { imageId, consumers }]) => {
+    consumers.sort((a, b) =>
+      compare(a.image.reference ?? '', b.image.reference ?? '') ||
+      compare(a.name, b.name) ||
+      compare(a.object_id, b.object_id),
+    );
+    return { key, imageId, consumers };
+  });
+  return rows.sort((a, b) => compare(a.key, b.key));
+}
+
+function compare(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
 }
 
 export interface RuntimeRow {

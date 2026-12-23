@@ -274,6 +274,22 @@ def test_official_entrypoint_uses_loaded_tls_context(tls_settings, monkeypatch):
     assert calls[0].workers == 1 and calls[0].proxy_headers is False
 
 
+def test_opt_in_entrypoint_only_serves_the_bound_socket(tls_settings, monkeypatch):
+    from contextlib import nullcontext
+    from localplane.backend.tls import DeviceProtocol
+    settings = replace(tls_settings, bind_host="0.0.0.0", profile_interface="eth0", development_origin=None)
+    handle, calls = object(), []
+    monkeypatch.setattr(startup, "configure_logging", lambda *a: None)
+    monkeypatch.setattr(startup.Settings, "from_env", lambda: settings)
+    monkeypatch.setattr(ssl.SSLContext, "load_cert_chain", lambda *a, **k: None)
+    monkeypatch.setattr(startup, "profile_listener", lambda *_: nullcontext(handle))
+    monkeypatch.setattr(startup.uvicorn.Server, "run", lambda server, sockets: calls.append((server.config, sockets)))
+    assert startup.main([]) == 0
+    (config, sockets), = calls
+    assert sockets == [handle] and config.http_protocol_class is DeviceProtocol
+    assert config.is_ssl and not config.proxy_headers and config.workers == 1
+
+
 @pytest.fixture
 def client(settings, build):
     database = open_database(":memory:")

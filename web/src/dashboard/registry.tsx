@@ -2,9 +2,9 @@
  * The widget registry, and the default template.
  *
  * A widget is listed here only when a real backend endpoint backs it. The design direction
- * also carries `sessions`, `resources` (load/memory/disk/temperature history), `storage`
- * (filesystems) and `iface-traffic` (throughput over the last hour); this build has no
- * sessions API, no metrics time-series of any kind, no filesystem API, and `Statistics`
+ * also carries `sessions`, `resources` (load/memory/disk/temperature history)
+ * and `iface-traffic` (throughput over the last hour); this build has no
+ * sessions API, no metrics time-series of any kind, and `Statistics`
  * exposes cumulative counters with no history. They are omitted rather than stubbed — a
  * fabricated counter is exactly what the product must not do.
  */
@@ -12,6 +12,7 @@ import type { DashboardTemplate, WidgetDefinition, WidgetId } from './model';
 import { DeviceOverviewWidget } from './widgets/DeviceOverviewWidget';
 import { WorkloadsWidget } from './widgets/WorkloadsWidget';
 import { ServicesWidget } from './widgets/ServicesWidget';
+import { StorageWidget } from './widgets/StorageWidget';
 import { NetworkWidget } from './widgets/NetworkWidget';
 import { ActivityWidget } from './widgets/ActivityWidget';
 import { ChangesWidget } from './widgets/ChangesWidget';
@@ -60,6 +61,14 @@ export const WIDGETS: ReadonlyMap<WidgetId, WidgetDefinition> = new Map(
         defaultPlacement: { x: 0, y: 31, w: 7, h: 10 },
         minimum: { w: 4, h: 5 },
         render: () => <ServicesWidget />,
+      },
+      {
+        id: 'storage',
+        name: 'Storage',
+        description: 'mounted filesystems with the least available bytes or inodes, on request',
+        defaultPlacement: { x: 0, y: 41, w: 12, h: 3 },
+        minimum: { w: 3, h: 3 },
+        render: () => <StorageWidget />,
       },
       {
         id: 'activity',
@@ -113,6 +122,7 @@ export const DEFAULT_TEMPLATE: DashboardTemplate = {
           { widget: 'network', placement: { x: 7, y: 0, w: 5, h: 10 } },
           // 304 units on this host: the widest table in the estate gets the full row.
           { widget: 'services', placement: { x: 0, y: 10, w: 12, h: 10 } },
+          { widget: 'storage', placement: { x: 0, y: 20, w: 12, h: 3 } },
         ],
       },
       {

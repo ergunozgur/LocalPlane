@@ -27,10 +27,15 @@ from __future__ import annotations
 
 import ipaddress
 import logging
+import re
+import threading
 import uuid
 from datetime import datetime, timezone
 
+from pydantic import ValidationError
+
 from localplane.backend.agent_client import AgentClient, AgentError
+from localplane.backend.api.connectivity_schemas import AgentRouteObservation
 from localplane.backend.db.database import Database, to_json
 from localplane.backend.db.repositories import (
     AgentRepository,
@@ -39,6 +44,7 @@ from localplane.backend.db.repositories import (
 )
 from localplane.backend.domain.identity import OBJECT_KIND_NETWORK_INTERFACE
 from localplane.backend.domain.management_path import (
+    MANAGEMENT_PATH_EVIDENCE,
     ManagementPathObservation,
     ObservedAddresses,
     RouteStatus,
@@ -54,6 +60,11 @@ LOG = logging.getLogger("localplane.backend.management_path")
 #: observation names its source.
 CAPABILITY = "network.route.observe"
 
+# Earlier mpo_<uuid> rows stored the requested host without checking the reply.
+# Version the opaque observation ID, not the agent's provider or method. A legacy
+# success remains readable as history but cannot establish a current path.
+_HOST_CHECKED_PREFIX = "mpo_v2_"
+
 
 class ManagementPathService:
     """Captures and interprets evidence about how LocalPlane is being reached."""
@@ -66,6 +77,7 @@ class ManagementPathService:
     ) -> None:
         self._db = database
         self._client = client
+        self._capture_lock = threading.Lock()
         # Deliberately the *same* horizon ordinary observations use, not a second knob.
         # Management-path evidence proves where one connection terminated at one moment;
         # an address can be removed and a route replaced at any time, so it is not entitled
@@ -99,15 +111,29 @@ class ManagementPathService:
         being unavailable, which leaves the answer unresolved with a reason that says so —
         the same shape every other unknown on this path takes.
         """
-        if not transport.usable:
-            return self._assess(host_id, transport, observation=None)
+        return self.observe_with_reply(host_id, transport)[0]
 
+    def observe_with_reply(
+        self, host_id: str, transport: TransportEvidence
+    ) -> tuple[ManagementPathVerdict, dict | None]:
+        """Retain this capture's validated route reply for request-local correlation only."""
+        if not transport.usable:
+            return self._assess(host_id, transport, observation=None), None
+
+        # The backend shares one service across request threads. Serialize lookup
+        # through commit so a delayed success cannot land after a newer failure.
+        # Do not hold a database transaction while waiting for the agent.
+        with self._capture_lock:
+            return self._capture(host_id, transport)
+
+    def _capture(self, host_id: str, transport: TransportEvidence) -> tuple[ManagementPathVerdict, dict | None]:
         assert transport.peer_address is not None
         assert transport.local_address is not None
 
-        route, agent_instance_id = self._lookup(transport.peer_address)
-        observation_id = f"mpo_{uuid.uuid4().hex}"
-        observed_at = _now()
+        route, agent_instance_id, reply = self._lookup(host_id, transport.peer_address)
+        observation_id = f"{_HOST_CHECKED_PREFIX}{uuid.uuid4().hex}"
+        # A delayed reply must not acquire a fresh lifetime at receipt.
+        observed_at = route.get("observed_at") or _now()
 
         with self._db.transaction():
             self.observations.insert(
@@ -141,7 +167,9 @@ class ManagementPathService:
                 }
             )
 
-        verdict = self.assess(host_id, transport)
+            # Assess our own append. A concurrent refresh must not turn a rejected
+            # reply into a successful observation or substitute a different reply.
+            verdict = self.assess(host_id, transport)
         LOG.info(
             "management path observed",
             extra={
@@ -156,9 +184,9 @@ class ManagementPathService:
                 "host_effect": "none",
             },
         )
-        return verdict
+        return verdict, reply
 
-    def _lookup(self, destination: str) -> tuple[dict, str | None]:
+    def _lookup(self, host_id: str, destination: str) -> tuple[dict, str | None, dict | None]:
         """Ask the agent for the kernel's route to ``destination``.
 
         ``destination`` is an :class:`ipaddress`-validated address the backend read from a
@@ -183,41 +211,67 @@ class ManagementPathService:
                     error={"code": exc.code, "message": exc.message, "detail": exc.detail},
                 ),
                 None,
+                None,
             )
 
-        route = answer.get("route")
-        if not isinstance(route, dict):
-            return (
-                _unresolved_route(
-                    status=RouteStatus.FAILED,
-                    reason="malformed_route_response",
-                    error={"received": sorted(answer)},
-                ),
-                answer.get("agent_instance_id"),
-            )
-        facts = route.get("route") or {}
-        return (
-            {
-                "provider": route.get("provider", "unknown"),
-                "provider_version": route.get("provider_version", "unknown"),
-                "method": route.get("method", "unknown"),
-                "status": str(route.get("status", RouteStatus.FAILED)),
-                "reason": route.get("reason"),
-                "family": facts.get("family"),
-                "destination": facts.get("destination"),
-                "destination_prefix_length": facts.get("destination_prefix_length"),
-                "preferred_source": facts.get("preferred_source"),
-                "gateway": facts.get("gateway"),
-                "oif_index": facts.get("oif_index"),
-                "table": facts.get("table"),
-                "route_type": facts.get("route_type"),
-                "scope": facts.get("scope"),
-                "protocol": facts.get("protocol"),
-                "priority": facts.get("priority"),
-                "error": route.get("error"),
-            },
-            answer.get("agent_instance_id"),
-        )
+        # Both machine-id and hostname fallback produce the same host ID format.
+        # A known process, matching interface index or another handshake is not a
+        # substitute for the host on this particular network.observe_route reply.
+        reply_host = answer.get("host_id") if isinstance(answer, dict) else None
+        agent = answer.get("agent_instance_id") if isinstance(answer, dict) else None
+        if not isinstance(reply_host, str) or not re.fullmatch(r"host_[0-9a-f]{32}", reply_host):
+            reason = "route_host_unverified"
+        elif reply_host != host_id:
+            reason = "route_host_mismatch"
+        elif not isinstance(agent, str) or not self.agents.belongs_to_host(agent, host_id):
+            reason = "route_agent_unverified"
+        else:
+            reason = None
+        if reason:
+            return _unresolved_route(
+                status=RouteStatus.FAILED, reason=reason, error={"code": reason}
+            ), None, None
+
+        # A malformed answer must replace the last success, not fail at insert
+        # and leave that success available to a subsequent protection check.
+        def failed(code: str = "malformed_route_response"):
+            return _unresolved_route(
+                status=RouteStatus.FAILED, reason=code, error={"code": code}
+            ), agent, None
+
+        try:
+            route = AgentRouteObservation.model_validate(answer.get("route"))
+        except ValidationError:
+            return failed()
+        family = "inet6" if ":" in address else "inet"
+        if route.destination != address or route.family != family:
+            return failed()
+        facts = route.route
+        if route.status != RouteStatus.RESOLVED:
+            if facts is not None or not route.reason:
+                return failed()
+            return _unresolved_route(
+                status=route.status, reason=route.reason, error=route.error
+            ) | {"provider_version": route.provider_version}, agent, None
+
+        if (facts is None or route.reason is not None or route.error is not None
+                or facts.family != family or facts.destination != address
+                or facts.route_type != "unicast"
+                or facts.destination_prefix_length != (32 if family == "inet" else 128)
+                or any(n is not None and not 0 <= n <= 0xFFFFFFFF for n in (
+                    facts.oif_index, facts.table, facts.priority
+                ))):
+            return failed()
+        if route.observed_at.tzinfo is None:
+            return failed("route_time_unverified")
+        age = (datetime.now(timezone.utc) - route.observed_at).total_seconds()
+        if not 0 <= age <= self._ttl_s:
+            return failed("route_time_unverified")
+        return {
+            "provider": route.provider, "provider_version": route.provider_version,
+            "method": route.method, "status": route.status, "reason": None, "error": None,
+            "observed_at": route.observed_at.isoformat(timespec="microseconds"), **facts.model_dump(),
+        }, agent, answer
 
     # -------------------------------------------------------------------------- assess
 
@@ -239,6 +293,15 @@ class ManagementPathService:
                 peer_address=transport.peer_address,
                 local_endpoint_address=transport.local_address,
             )
+            if (observation and observation.route.status == RouteStatus.RESOLVED
+                    and not observation.observation_id.startswith(_HOST_CHECKED_PREFIX)):
+                # Do not publish even a gateway from an unattributable legacy reply.
+                return ManagementPathVerdict(
+                    resource_id=None,
+                    reason="route_host_unverified",
+                    observed_at=observation.observed_at,
+                    missing_evidence=MANAGEMENT_PATH_EVIDENCE,
+                )
         return self._assess(host_id, transport, observation)
 
     def _assess(
@@ -321,7 +384,7 @@ def _canonical(address: object) -> str | None:
     return str(mapped if mapped is not None else parsed)
 
 
-def _unresolved_route(*, status: str, reason: str, error: dict) -> dict:
+def _unresolved_route(*, status: str, reason: str, error: dict | None) -> dict:
     """A route lookup that produced no route, shaped like one that did.
 
     Every fact column is ``None``, which the schema requires of a lookup that did not

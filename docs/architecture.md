@@ -9,22 +9,24 @@ access, operational judgement, persistence, and privilege in separate components
 
 ```mermaid
 flowchart TB
-    Browser[Read-only Operator Console]
+    Browser[Operator Console]
     Backend[Backend<br/>FastAPI and SQLite]
-    Agent[Host agent<br/>unprivileged by design]
+    Agent[Host agent]
     Helper[Privileged helper<br/>one MTU operation]
     Kernel[Linux networking<br/>sysfs and netlink]
     Docker[Docker Engine API<br/>Unix socket]
     Systemd[systemd system manager<br/>D-Bus]
-    NM[NetworkManager evidence]
+    NM[NetworkManager]
     Tail[Tailscale evidence]
 
     Browser -->|same-origin /api/v1| Backend
+    Backend -->|optional direct HTTPS and built assets| Browser
     Backend -->|closed newline-JSON protocol<br/>AF_UNIX| Agent
+    Backend -->|opt-in IPv4 writer over system D-Bus| NM
     Agent --> Kernel
     Agent --> Docker
     Agent --> Systemd
-    Agent --> NM
+    Agent -->|observations and capability checks| NM
     Agent --> Tail
     Agent -->|closed helper protocol<br/>AF_UNIX| Helper
     Helper -->|set interface MTU only| Kernel
@@ -33,9 +35,12 @@ flowchart TB
 ### Operator Console
 
 The console is a React/Vite client of the HTTP API. It has no direct connection to the
-agent, helper, Docker, systemd, or the host. The current client binds read endpoints only.
-Two Docker sampling requests use `POST` because they contact the daemon; they do not write
-host or LocalPlane records.
+agent, helper or host providers. It reads stored records, requests observations and
+lets the operator adopt an interface, revise intent or release it without changing
+the host. [Browser decisions](operator-decision-api.md) can apply eligible systemd
+service actions, reconcile MTU and, with separate setup, change one Ethernet IPv4
+profile. Recovery controls depend on the operation. Docker lifecycle is available
+through the backend API, not the console.
 
 ### Backend
 
@@ -50,18 +55,27 @@ The backend owns:
 Provider state is not copied into a second authoritative mirror. LocalPlane persists what it
 observed, the evidence behind it, and LocalPlane's own intent and history.
 
+The backend also talks **directly** to NetworkManager over the system bus for the
+[opt-in DHCP-to-static IPv4 transaction](connectivity.md#apply-and-keep-static-ipv4).
+The agent supplies evidence, not a write RPC. The backend checks the connection and
+provider authority, creates a 60-second device checkpoint, saves the profile and
+reapplies it. Keep requires a new connection to the new address through that device
+and fresh verification. Expiry alone proves neither restoration nor access.
+
 ### Agent
 
-The agent owns host-facing provider adapters and ephemeral host handles. It reports facts
-and typed outcomes; it does not decide whether an operation is allowed. Its public protocol
-has a closed method vocabulary and bounded messages.
+The agent collects host evidence and owns ephemeral host handles. It checks request
+and provider preconditions and reports typed outcomes. It cannot grant operator
+authority. Its Unix-socket protocol has a closed method vocabulary and bounded messages.
 
 Provider integration follows the provider's authoritative interface where available:
 
 - Docker through the Docker Engine HTTP API on a Unix socket;
 - systemd through `org.freedesktop.systemd1` on the system D-Bus;
 - Linux network observation through sysfs and netlink, with a bounded route query;
-- NetworkManager and Tailscale as evidence sources for ownership/provenance.
+- NetworkManager and Tailscale as evidence sources for ownership/provenance;
+- filesystem capacity and selected workload evidence in the agent's namespace,
+  plus on-demand clock, kernel and local package reads.
 
 There is no caller-selectable command, argv, Docker endpoint, D-Bus destination, object
 path, member, signature, or arbitrary provider method.
@@ -84,10 +98,12 @@ flowchart LR
     Observations --> Judgements[Backend judgements]
     Intent[LocalPlane intent] --> Judgements
     Judgements --> Plans[Immutable plans]
-    Plans --> TypedDispatch[Closed typed dispatch]
+    Plans --> Decision[Confirmation and current checks]
+    Decision -->|if eligible| TypedDispatch[Closed typed dispatch]
     TypedDispatch --> Providers
     Providers --> FreshRead[Fresh provider read]
-    FreshRead --> Verification[Verification or unresolved outcome]
+    FreshRead --> Verification[Verify and settle any guard]
+    Verification --> Outcome[Recorded outcome and any recovery hold]
 ```
 
 Providers remain authoritative for the facts they own. LocalPlane is authoritative for its
@@ -100,8 +116,10 @@ Stored `GET` routes normally read the database and do not contact the host. Expl
 routes contact providers and record observations. Docker logs and current statistics are
 on-demand samples and are not stored as a metrics or log database.
 
-One exception matters: `GET /api/v1/agent/capabilities` performs an agent handshake and
-records capability evidence. It changes LocalPlane records but never the host.
+`GET /api/v1/agent` and `GET /api/v1/agent/capabilities` perform a handshake
+and can update LocalPlane records, not the host. `GET /api/v1/installation`
+also contacts the agent but does not ingest the reply. Recorded identity is
+not proof that the agent is reachable.
 
 ## Current deployment boundary
 
@@ -111,14 +129,17 @@ random, in-memory session whose raw token is delivered only in an `HttpOnly`, `S
 cookie. Cookie-authenticated unsafe requests require an exact accepted `Origin`; Bearer requests
 are Origin-exempt. Sessions expire absolutely after 12 hours and are invalidated by restart.
 
-This remains a single-process, loopback-development topology. TLS configuration, reverse-proxy
-trust, remote browser access, and production asset serving are not implemented. The Operator
-Console is not a remotely deployable security boundary.
+The default is numeric-loopback HTTP for development, without a console mount.
+For [direct HTTPS](../README.md#direct-https-operator-console), one backend process
+terminates TLS with an operator-supplied certificate and key. Configure a protected
+built console directory to serve the index and fingerprinted assets on that origin.
+The backend snapshots them at startup; restart to replace the build or rotate TLS
+material. The API, docs and OpenAPI remain authenticated.
 
-The accepted security design requires the operator's TCP connection to terminate in the
-backend so management-path evidence comes from the accepted socket. A reverse proxy must not
-be treated as an accepted terminator for that connection. Exact production asset delivery
-and TLS ownership remain unresolved.
+Management-path evidence comes from the accepted socket, not forwarded headers.
+The Vite development proxy cannot prove the operator's path. Reverse-proxy
+termination, public exposure and multi-worker sessions are not supported. Direct
+HTTPS is a pre-release option, not a production-readiness claim.
 
 ## Extension model
 

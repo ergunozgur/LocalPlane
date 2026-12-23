@@ -23,6 +23,7 @@
 
 .applicationHead {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   gap: 8px;
   padding: 8px 13px 7px;
@@ -55,6 +56,27 @@
 .spacer { flex: 1; }
 
 .containers { display: flex; flex-direction: column; }
+
+.summary, .member {
+  display: grid;
+  gap: 4px 16px;
+  padding: 8px 13px;
+  font-size: 11.5px;
+  color: var(--dim);
+  overflow-wrap: anywhere;
+}
+.summary { grid-template-columns: minmax(0, 1fr); }
+.member {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  padding: 0 13px 8px 26px;
+}
+.member > div { display: grid; align-content: start; gap: 3px; }
+.summary b, .member b, .member code { color: var(--ink); }
+.objectId { color: var(--accent); overflow-wrap: anywhere; min-width: 0; }
+.summary + .containers .container {
+  border-top: 1px solid var(--rule2);
+  flex-wrap: wrap;
+}
 
 .container {
   display: flex;
@@ -147,14 +169,15 @@
 .clearFilter:hover { text-decoration: underline; }
 
 @media (max-width: 900px) {
-  .containerMeta, .applicationMeta { display: none; }
+  .containerMeta { display: none; }
+  .applicationMeta { overflow-wrap: anywhere; }
 }
 
 @media (max-width: 420px) {
   .countChip { height: auto; min-height: 20px; white-space: normal; flex-wrap: wrap; }
   .applicationHead, .container { align-items: flex-start; flex-wrap: wrap; }
   .applicationMeta, .containerMeta { display: block; width: 100%; overflow: visible; text-overflow: clip; white-space: normal; overflow-wrap: anywhere; }
-  .container { padding-left: 13px; }
+  .container, .member { padding-left: 13px; }
   .spacer { display: none; }
   .open { margin-left: auto; }
 }

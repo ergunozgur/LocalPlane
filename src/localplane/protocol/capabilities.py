@@ -64,12 +64,18 @@ class CapabilityDefinition(NamedTuple):
 
 CAPABILITY_HOST_OBSERVE: Final = "host.observe"
 CAPABILITY_STORAGE_OBSERVE: Final = "storage.filesystems.observe"
+CAPABILITY_SYSTEM_CLOCK: Final = "system.clock.observe"
+CAPABILITY_SYSTEM_KERNEL: Final = "system.kernel.observe"
+CAPABILITY_SYSTEM_PACKAGES: Final = "system.packages.observe"
 CAPABILITY_NETWORK_OBSERVE: Final = "network.observe"
 CAPABILITY_NETWORK_PROVIDERS_OBSERVE: Final = "network.providers.observe"
 CAPABILITY_NETWORK_ROUTE_OBSERVE: Final = "network.route.observe"
 CAPABILITY_NETWORK_CONNECTIVITY_OBSERVE: Final = "network.connectivity.observe"
+CAPABILITY_NETWORK_RADIO_OBSERVE: Final = "network.radio.observe"
+CAPABILITY_NETWORK_NEIGHBOURS: Final = "network.neighbours.observe"
 CAPABILITY_NETWORK_INTERFACE_SET_MTU: Final = "network.interface.set_mtu"
 CAPABILITY_NETWORK_INTERFACE_MTU_GUARD: Final = "network.interface.mtu_guard"
+CAPABILITY_NETWORK_PROFILE: Final = "network.profile.ipv4_static"
 CAPABILITY_DOCKER_CONTAINERS_OBSERVE: Final = "docker.containers.observe"
 CAPABILITY_DOCKER_CONTAINER_LIFECYCLE: Final = "docker.container.lifecycle"
 CAPABILITY_SYSTEMD_UNITS_OBSERVE: Final = "systemd.units.observe"
@@ -80,6 +86,27 @@ CAPABILITY_SYSTEMD_SERVICE_LIFECYCLE_CONTEXT_OBSERVE: Final = (
 )
 
 CAPABILITIES: Final[dict[str, CapabilityDefinition]] = {
+    CAPABILITY_NETWORK_PROFILE: CapabilityDefinition(
+        CAPABILITY_NETWORK_PROFILE, 1,
+        "Device-scoped NetworkManager DHCP to static IPv4 with checkpoint and explicit Keep.", True),
+    CAPABILITY_SYSTEM_CLOCK: CapabilityDefinition(
+        CAPABILITY_SYSTEM_CLOCK, 1, "Read clock, timezone and synchronization evidence on demand.", False,
+    ),
+    CAPABILITY_SYSTEM_KERNEL: CapabilityDefinition(
+        CAPABILITY_SYSTEM_KERNEL, 1, "Read kernel and selected sysctl evidence on demand.", False,
+    ),
+    CAPABILITY_SYSTEM_PACKAGES: CapabilityDefinition(
+        CAPABILITY_SYSTEM_PACKAGES, 1, "Read local dpkg and cached APT index evidence on demand.", False,
+    ),
+    CAPABILITY_NETWORK_NEIGHBOURS: CapabilityDefinition(
+        CAPABILITY_NETWORK_NEIGHBOURS, 1,
+        "Read one physical interface's existing kernel neighbour cache on demand. No probes or retention.", False,
+    ),
+    CAPABILITY_NETWORK_RADIO_OBSERVE: CapabilityDefinition(
+        capability=CAPABILITY_NETWORK_RADIO_OBSERVE, version=1,
+        summary="Passive, transient Wi-Fi or cellular evidence for one physical interface. Access checked on read.",
+        mutating=False,
+    ),
     CAPABILITY_NETWORK_CONNECTIVITY_OBSERVE: CapabilityDefinition(
         capability=CAPABILITY_NETWORK_CONNECTIVITY_OBSERVE, version=1,
         summary="On-demand passive connectivity collection; source access and backend persistence are not established at startup.",

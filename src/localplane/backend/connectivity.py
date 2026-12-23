@@ -10,6 +10,7 @@ from pydantic import ValidationError
 from fastapi import HTTPException
 
 from localplane.backend.agent_client import AgentError
+from localplane.backend import profile_evidence
 from localplane.backend.api import connectivity_schemas as schema
 from localplane.backend.domain.identity import IdentityBasis, OBJECT_KIND_NETWORK_INTERFACE, derive_object_id, identify_interface
 from localplane.backend.domain.states import Freshness, derive_freshness
@@ -123,7 +124,16 @@ def snapshot(context, record, loaded) -> schema.ConnectivitySnapshot:
                 sections[name] = section.model_copy(update={"evidence": e.model_copy(update={"freshness": "current" if fresh is Freshness.CURRENT else "stale"})})
         except (ValueError, TypeError, ValidationError, json.JSONDecodeError, OverflowError):
             sections = failure_sections
-    return schema.ConnectivitySnapshot(object_id=record.object_id, policy=_policy(loaded), **sections)
+    result = schema.ConnectivitySnapshot(object_id=record.object_id, policy=_policy(loaded), **sections)
+    if result.profile.value is None or result.applied.value is None:
+        return result
+    try:
+        editor = profile_evidence.editor(context, _inventory(context, record), identity, result, row["provider_observation_id"])
+    except profile_evidence.Unavailable as exc:
+        return result.model_copy(update={"profile_blocker": str(exc)})
+    except (ValueError, TypeError, OverflowError, AttributeError):
+        return result.model_copy(update={"profile_blocker": "Current interface inventory and valid profile evidence are required."})
+    return result.model_copy(update={"profile_editor": editor})
 
 
 def _inventory(context, record):

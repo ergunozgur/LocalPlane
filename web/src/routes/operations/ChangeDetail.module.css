@@ -1,4 +1,24 @@
 .ladder { margin-bottom: 14px; }
+.profile { overflow-wrap: anywhere; line-height: 1.5; }
+.profile code, .profile time { font-family: var(--mono); }
+
+.comparison {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-block: 12px;
+}
+.comparison section { border-top: 1px solid var(--rule); overflow-wrap: anywhere; min-width: 0; }
+.comparison dl { margin: 0; font-size: 12px; line-height: 1.5; }
+.comparison dt { color: var(--dim); }
+.comparison dd { margin: 0 0 6px; font-family: var(--mono); color: var(--ink); }
+@media (max-width: 900px) { .comparison { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 380px) { .comparison { grid-template-columns: minmax(0, 1fr); } }
+
+.audit { margin-bottom: 14px; line-height: 1.45; overflow-wrap: anywhere; }
+.audit code, .audit time { font-family: var(--mono); font-size: 0.95em; }
+.audit td { min-width: 10rem; }
+.qualifier { color: var(--dim); }
 
 .rungs {
   display: grid;

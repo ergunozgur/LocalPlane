@@ -223,6 +223,29 @@ def test_every_user_facing_route_and_docs_refuse_unauthenticated_requests(tmp_pa
         _close(client, database)
 
 
+def test_workload_authentication_and_origin_precede_body_guard(tmp_path: Path):
+    client, database = _client(tmp_path)
+    path = "/api/v1/docker/containers/missing/evidence"
+    try:
+        for expected, headers in (
+            (401, {}),
+            (403, {"Origin": "http://foreign.invalid"}),
+            (422, {"Origin": "http://127.0.0.1:8080"}),
+        ):
+            if expected == 403:
+                assert client.post("/api/v1/session", headers=_bearer()).status_code == 200
+            for content in (b"", b'{"private":', b"private" * 100):
+                response = client.post(path, content=content,
+                                       headers={**headers, "Content-Type": "application/json"})
+                assert response.status_code == expected
+                assert response.headers["cache-control"] == "no-store"
+                assert "private" not in response.text
+                if expected == 401:
+                    assert response.headers["www-authenticate"] == "Bearer"
+    finally:
+        _close(client, database)
+
+
 def test_valid_bearer_reaches_representative_read_and_record_boundaries(tmp_path: Path):
     client, database = _client(tmp_path)
     try:
@@ -487,8 +510,9 @@ def test_session_lookup_and_logout_are_lock_safe_and_never_resurrect():
 
 
 
+@pytest.mark.parametrize("through", [16, 17])
 def test_0015_store_upgrades_preserving_history_and_all_authority_triggers(
-    tmp_path: Path,
+    tmp_path: Path, through: int,
 ):
     import shutil
     import sqlite3
@@ -514,8 +538,11 @@ def test_0015_store_upgrades_preserving_history_and_all_authority_triggers(
     old.close()
 
     shutil.copy(MIGRATIONS_DIR / "0016_authentication.sql", staged)
+    if through == 17:
+        shutil.copy(MIGRATIONS_DIR / "0017_profile_transaction.sql", staged)
     upgraded = open_database(tmp_path / "upgrade.db", staged)
     try:
+        assert upgraded.query_one("SELECT MAX(version) FROM schema_migrations")[0] == through
         history = upgraded.query_one(
             "SELECT source, preview_digest FROM run_confirmations "
             "WHERE confirmation_id='cnf_history'"

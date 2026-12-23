@@ -990,6 +990,7 @@ def test_the_agent_on_this_machine_cannot_reach_a_privileged_helper(agent_proces
     mutating = {
         "network.interface.set_mtu",
         "network.interface.mtu_guard",
+        "network.profile.ipv4_static",
         "docker.container.lifecycle",
         "systemd.service.lifecycle",
     }
@@ -1018,6 +1019,7 @@ def test_the_agent_on_this_machine_cannot_reach_a_privileged_helper(agent_proces
         "docker.observe_containers",
         "docker.container_logs",
         "docker.container_stats",
+        "docker.workload_evidence",
         "docker.container_lifecycle",
         "systemd.observe_units",
         "systemd.observe_unit",

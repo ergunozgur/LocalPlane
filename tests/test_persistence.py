@@ -48,6 +48,7 @@ def test_migrations_create_the_expected_schema(database):
         "object_write_locks",
         "change_recovery_attempts",
         "run_guards",
+        "profile_call_receipts",
     }
     sweep_columns = {
         row["name"]: row for row in database.query("PRAGMA table_info(observation_sweeps)")
@@ -80,7 +81,7 @@ def test_the_management_axis_still_has_exactly_three_values(database):
 
 def test_migrations_are_recorded_with_a_checksum(database):
     rows = database.query("SELECT * FROM schema_migrations ORDER BY version")
-    assert [row["version"] for row in rows] == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+    assert [row["version"] for row in rows] == list(range(1, 22))
     assert all(len(row["checksum"]) == 64 for row in rows)
     assert all(row["applied_at"] for row in rows)
 
@@ -93,7 +94,7 @@ def test_reopening_an_existing_store_does_not_reapply(tmp_path: Path):
     path = tmp_path / "reopen.db"
     open_database(path).close()
     database = open_database(path)
-    assert len(database.query("SELECT * FROM schema_migrations")) == 16
+    assert len(database.query("SELECT * FROM schema_migrations")) == 21
     database.close()
 
 
@@ -135,6 +136,95 @@ def test_a_failing_migration_leaves_nothing_behind(tmp_path: Path):
     assert "good" not in tables
     assert connection.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 0
     connection.close()
+
+
+@pytest.mark.parametrize("conflict", ["ABORT", "ROLLBACK"])
+def test_migration_preserves_constraint_error_and_restores_enforcement(tmp_path, conflict):
+    db = open_database(tmp_path / "store.db", tmp_path)
+    (tmp_path / "0001_rebuild.sql").write_text(
+        "-- localplane:foreign-keys=off\n"
+        "CREATE TABLE work (id INTEGER PRIMARY KEY);\n"
+        f"INSERT OR {conflict} INTO work VALUES (1), (1);"
+    )
+    with pytest.raises(MigrationError, match="0001_rebuild.*UNIQUE") as failure:
+        apply_migrations(db, tmp_path)
+    assert isinstance(failure.value.__cause__, sqlite3.IntegrityError)
+    assert not db.connection.in_transaction
+    assert db.query_one("PRAGMA foreign_keys")[0] == 1
+    assert not db.query("SELECT * FROM schema_migrations")
+    assert not db.query("SELECT 1 FROM sqlite_schema WHERE name='work'")
+    db.close()
+
+
+@pytest.mark.parametrize("denied", ["BEGIN", "COMMIT", "ROLLBACK", "foreign_keys"])
+def test_migration_transaction_and_cleanup_failures(tmp_path, denied):
+    path = tmp_path / "store.db"
+    db = open_database(path, tmp_path)
+    (tmp_path / "0001_rebuild.sql").write_text(
+        "-- localplane:foreign-keys=off\nCREATE TABLE work (id INTEGER);\n"
+        + ("INSERT INTO missing VALUES (1);" if denied in ("ROLLBACK", "foreign_keys") else "")
+    )
+
+    def authorize(action, arg, value, *_):
+        if arg == denied and (action == sqlite3.SQLITE_TRANSACTION or
+                              (action == sqlite3.SQLITE_PRAGMA and value == "ON")):
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    db.connection.set_authorizer(authorize)
+    with pytest.raises(MigrationError, match="0001_rebuild") as failure:
+        apply_migrations(db, tmp_path)
+    primary = failure.value.__cause__
+    assert isinstance(primary, sqlite3.DatabaseError)
+    if denied in ("ROLLBACK", "foreign_keys"):
+        assert "no such table: missing" in str(primary)
+        assert "not authorized" in primary.__notes__[0]
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            db.query("SELECT 1")
+    else:
+        assert "not authorized" in str(primary)
+        assert not db.connection.in_transaction
+        assert db.query_one("PRAGMA foreign_keys")[0] == 1
+        db.close()
+    check = sqlite3.connect(path)
+    assert not check.execute("SELECT * FROM schema_migrations").fetchall()
+    assert not check.execute("SELECT 1 FROM sqlite_schema WHERE name='work'").fetchall()
+    check.close()
+
+
+def test_failed_foreign_key_restore_after_commit_does_not_replay_migration(tmp_path):
+    path = tmp_path / "store.db"
+    db = open_database(path, tmp_path)
+    (tmp_path / "0001_rebuild.sql").write_text(
+        "-- localplane:foreign-keys=off\nCREATE TABLE work (id INTEGER);"
+    )
+
+    def ignore_restore(action, arg, value, *_):
+        if action == sqlite3.SQLITE_PRAGMA and arg == "foreign_keys" and value == "ON":
+            return sqlite3.SQLITE_IGNORE
+        return sqlite3.SQLITE_OK
+
+    db.connection.set_authorizer(ignore_restore)
+    with pytest.raises(MigrationError, match="committed but.*still disabled"):
+        apply_migrations(db, tmp_path)
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        db.query("SELECT 1")
+    reopened = open_database(path, tmp_path)
+    assert reopened.query_one("PRAGMA foreign_keys")[0] == 1
+    assert reopened.query_one("SELECT version FROM schema_migrations")[0] == 1
+    assert not reopened.query("SELECT * FROM work")
+    reopened.close()
+
+
+def test_migrations_do_not_take_over_a_callers_transaction(tmp_path):
+    db = open_database(":memory:", tmp_path)
+    db.execute("BEGIN")
+    db.execute("CREATE TABLE work (id INTEGER)")
+    with pytest.raises(MigrationError, match="existing transaction"):
+        apply_migrations(db, tmp_path)
+    db.execute("ROLLBACK")
+    assert not db.query("SELECT 1 FROM sqlite_schema WHERE name='work'")
+    db.close()
 
 
 def test_badly_named_migrations_are_refused(tmp_path: Path):

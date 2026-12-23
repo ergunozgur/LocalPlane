@@ -29,7 +29,8 @@ from typing import Any
 from localplane import ipc
 from localplane.maintenance import MaintenanceRefused, executor_result_proven
 from localplane.protocol.wire import (
-    CODEC, PROTOCOL_VERSION, SYSTEMD_LIFECYCLE_CLIENT_TIMEOUT_S, ErrorCode, Method,
+    CODEC, PROTOCOL_VERSION, SYSTEM_OBSERVATION_SECONDS, SYSTEMD_LIFECYCLE_CLIENT_TIMEOUT_S,
+    ErrorCode, Method,
 )
 
 LOG = logging.getLogger("localplane.backend.agent_client")
@@ -120,6 +121,15 @@ class AgentClient:
     def observe_filesystems(self) -> dict[str, Any]:
         return self.call(Method.STORAGE_OBSERVE_FILESYSTEMS)
 
+    def observe_system_clock(self) -> dict[str, Any]:
+        return self.call(Method.SYSTEM_OBSERVE_CLOCK, timeout_s=SYSTEM_OBSERVATION_SECONDS + 2)
+
+    def observe_system_kernel(self) -> dict[str, Any]:
+        return self.call(Method.SYSTEM_OBSERVE_KERNEL, timeout_s=SYSTEM_OBSERVATION_SECONDS + 2)
+
+    def observe_system_packages(self) -> dict[str, Any]:
+        return self.call(Method.SYSTEM_OBSERVE_PACKAGES, timeout_s=SYSTEM_OBSERVATION_SECONDS + 2)
+
     def observe_route(self, destination: str) -> dict[str, Any]:
         """Ask the kernel which route it would use to reach one address.
 
@@ -138,6 +148,12 @@ class AgentClient:
     def observe_connectivity(self, ifindex: int) -> dict[str, Any]:
         """Explicit passive request; the backend has not yet connected this to storage."""
         return self.call(Method.NETWORK_CONNECTIVITY_OBSERVE, {"ifindex": ifindex}, timeout_s=35.0)
+
+    def observe_radio(self, target: dict[str, Any]) -> dict[str, Any]:
+        return self.call(Method.NETWORK_RADIO_OBSERVE, target, timeout_s=17.0)
+
+    def observe_neighbours(self, target: dict[str, Any]) -> dict[str, Any]:
+        return self.call(Method.NETWORK_NEIGHBOURS, target, timeout_s=6.0)
 
     def diagnostic_preflight(self, params: dict[str, Any], *, timeout_s: float) -> dict[str, Any]:
         """Closed passive preparation; it never executes the diagnostic."""
@@ -275,6 +291,11 @@ class AgentClient:
 
     def container_stats(self, container_id: str) -> dict[str, Any]:
         return self.call(Method.DOCKER_CONTAINER_STATS, {"container_id": container_id})
+
+    def workload_evidence(self, host_id: str, container_id: str, selection: str, index: int | None) -> dict:
+        return self.call(Method.DOCKER_WORKLOAD_EVIDENCE, {
+            "host_id": host_id, "container_id": container_id, "selection": selection, "mount_index": index,
+        }, timeout_s=4.0)
 
     def container_lifecycle(
         self, *, attempt_id: str, container_id: str, action: str

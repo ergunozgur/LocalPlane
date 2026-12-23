@@ -41,7 +41,6 @@ from typing import Any, Callable
 
 import pytest
 
-from localplane.agent.server import AgentServer
 from localplane.agent.service import AgentService
 from localplane.backend.agent_client import AgentClient
 from localplane.backend.changes import ChangeService
@@ -62,9 +61,9 @@ from localplane.backend.operations import OPERATIONS, build_executors
 from localplane.backend.provenance import ProvenanceService
 from localplane.backend.runs import RunRefused, RunService
 from localplane.helper.client import HelperClient
-from localplane.helper.server import HelperServer
 from localplane.helper.service import HelperService
 from tests.conftest import FakeKernelLinks, write_interface
+from tests.ipc_fixtures import FixtureAgentServer, FixtureHelperServer
 from tests.test_write_boundary import Estate, _runner
 
 RECONCILE = OperationType.NETWORK_INTERFACE_RECONCILE_MTU
@@ -138,7 +137,7 @@ def guarded_estate(database, fake_root: Path, sysfs_net: Path, tmp_path: Path) -
 
     kernel = FakeKernelLinks(links={1: ("lo", 65536), 2: ("eth0", 1500), 3: ("eth1", 1500)},
                              sysfs_net=sysfs_net)
-    helper_server = HelperServer(tmp_path / "helper.sock", HelperService(transport=kernel))
+    helper_server = FixtureHelperServer(tmp_path / "helper.sock", HelperService(transport=kernel))
     helper_server.serve_in_thread()
 
     timers = ManualTimers()
@@ -148,7 +147,7 @@ def guarded_estate(database, fake_root: Path, sysfs_net: Path, tmp_path: Path) -
                            helper_client=HelperClient(tmp_path / "helper.sock"),
                            helper_socket=tmp_path / "helper.sock",
                            guard_timer=timers)
-    agent_server = AgentServer(tmp_path / "agent.sock", service)
+    agent_server = FixtureAgentServer(tmp_path / "agent.sock", service)
     agent_server.serve_in_thread()
 
     client = AgentClient(agent_server.socket_path, timeout_s=10.0)
@@ -1729,13 +1728,18 @@ def test_a_pre_0010_store_upgrades_without_losing_or_inventing_anything(
         "0014_self_impact_override.sql",
         "0015_systemd_lifecycle_changes.sql",
         "0016_authentication.sql",
+        "0017_profile_transaction.sql",
+        "0018_operator_choice.sql",
+        "0019_profile_release.sql",
+        "0020_profile_call_receipts.sql",
+        "0021_profile_operator_apply.sql",
     ):
         shutil.copy(MIGRATIONS_DIR / name, staged / name)
     upgraded = open_database(tmp_path / "staged.db", staged)
     fresh = open_database(tmp_path / "fresh.db")
     try:
         after = {v: c for v, c in upgraded.query("SELECT version, checksum FROM schema_migrations")}
-        assert sorted(after) == list(range(1, 17))
+        assert sorted(after) == list(range(1, 22))
         assert {v: after[v] for v in before} == before  # nothing earlier was rewritten
 
         preview = dict(upgraded.query("SELECT * FROM run_previews")[0])

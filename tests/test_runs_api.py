@@ -23,12 +23,12 @@ from typing import Any, Iterator
 import pytest
 from fastapi.testclient import TestClient
 
-from localplane.agent.server import AgentServer
 from localplane.agent.service import AgentService
 from tests.conftest import AuthenticatedTestClient, create_authenticated_app
 from localplane.backend.config import Settings
 from localplane.backend.db.database import open_database
 from tests.conftest import FakeRunner, json_result, write_interface
+from tests.ipc_fixtures import FixtureAgentServer
 
 API = "/api/v1"
 RECONCILE_MTU = "network.interface.reconcile_mtu"
@@ -87,7 +87,7 @@ def client(
         # planning half, where a plan is honestly blocked on the capability being absent.
         helper_socket=tmp_path / "run" / "helper-absent.sock",
     )
-    server = AgentServer(tmp_path / "run" / "agent.sock", service)
+    server = FixtureAgentServer(tmp_path / "run" / "agent.sock", service)
     thread = server.serve_in_thread()
     settings = Settings(
         database_path=tmp_path / "store" / "localplane.db",
@@ -380,12 +380,19 @@ def test_a_desired_value_cannot_be_supplied_through_a_run(client: TestClient, sy
     adopt(client, "eth0")
     drift(client, sysfs)
     target = object_id(client, "eth0")
-    for extra in ({"desired": 9000}, {"mtu": 9000}, {"value": 9000}, {"fields": {"mtu": 9000}}):
+    for extra in ({"desired": 9000}, {"mtu": 9000}, {"value": 9000}, {"fields": {"mtu": 9000}},
+                  {"profile": {"mtu": 9000}}):
         response = client.post(
             f"{API}/runs",
             json={"operation": {"type": RECONCILE_MTU, "object_id": target, **extra}},
         )
         assert response.status_code == 422, extra
+
+    response = client.post(f"{API}/runs", json={
+        "operation": {"type": RECONCILE_MTU, "object_id": target}, "profile": {"mtu": 9000},
+    })
+    assert response.status_code == 422
+    assert client.get(f"{API}/runs?state=all").json()["count"] == 0
 
     # Moving it goes through the endpoint that exists for it, and the plan follows.
     active = client.get(f"{API}/network/interfaces/{target}/intent").json()
@@ -675,6 +682,7 @@ def test_only_the_declared_agent_capabilities_describe_mutating_mechanisms(
     assert {n for n, c in by_name.items() if c["mutating"]} == {
         "network.interface.set_mtu",
         "network.interface.mtu_guard",
+        "network.profile.ipv4_static",
         "docker.container.lifecycle",
         "systemd.service.lifecycle",
     }

@@ -11,18 +11,22 @@ observations it summarises.
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
 from localplane.backend.db.database import Database, from_json, to_json
+from localplane.backend.domain.identity import OBJECT_KIND_DOCKER_CONTAINER
 from localplane.backend.domain.intent import STORED_INTENT_ORIGIN
 from localplane.backend.domain.management_path import (
     ManagementPathObservation,
     RouteEvidence,
 )
 from localplane.backend.domain.provenance import ProviderReadingView
+from localplane.protocol.capabilities import CAPABILITY_DOCKER_CONTAINERS_OBSERVE
+from localplane.protocol.providers import PROVIDER_DOCKER
 
 
 def _parse_ts(raw: str | None) -> datetime | None:
@@ -294,6 +298,12 @@ class AgentRepository:
             ],
         )
 
+    def belongs_to_host(self, agent_instance_id: str, host_id: str) -> bool:
+        return self._db.query_one(
+            "SELECT 1 FROM agent_instances WHERE agent_instance_id = ? AND host_id = ?",
+            (agent_instance_id, host_id),
+        ) is not None
+
     def most_recent(self, host_id: str | None = None) -> AgentRecord | None:
         if host_id is None:
             row = self._db.query_one(
@@ -393,6 +403,17 @@ class ObjectRepository:
         )
         return [self._to_record(r) for r in rows]
 
+    def sweep_members(self, host_id: str, kind: str, sweep_id: str) -> list[ObjectRecord]:
+        """Newest observations, restricted to objects seen in one saved sweep."""
+        rows = self._db.query(
+            _OBJECT_SELECT + """
+            WHERE o.host_id = ? AND o.kind = ? AND o.object_id IN (
+                SELECT object_id FROM observations WHERE sweep_id = ? AND host_id = ?
+            )""",
+            (host_id, kind, sweep_id, host_id),
+        )
+        return [self._to_record(r) for r in rows]
+
     def identity_map(self, host_id: str, kind: str) -> dict[str, str]:
         """Map provider identity values to object ids in one query.
 
@@ -409,6 +430,14 @@ class ObjectRepository:
     def get(self, object_id: str) -> ObjectRecord | None:
         row = self._db.query_one(_OBJECT_SELECT + " WHERE o.object_id = ?", (object_id,))
         return self._to_record(row) if row else None
+
+    def observation_facts(self, object_id: str, observation_id: str) -> dict[str, Any]:
+        """One exact historical reading, not the latest reading of a similarly named target."""
+        row = self._db.query_one(
+            "SELECT facts FROM observations WHERE object_id = ? AND observation_id = ?",
+            (object_id, observation_id),
+        )
+        return from_json(row["facts"], {}) if row else {}
 
     def evidence(self, object_id: str) -> tuple[str, dict[str, Any]] | None:
         """The newest observation's raw evidence, kept out of the ordinary read path."""
@@ -526,6 +555,14 @@ class ObjectRepository:
         )
 
 
+class IncompatibleInventory(ValueError):
+    """The saved evidence does not support a membership comparison."""
+
+
+class InvalidMembership(ValueError):
+    """The observations cannot establish even the declared set of recorded IDs."""
+
+
 class SweepRepository:
     def __init__(self, database: Database) -> None:
         self._db = database
@@ -625,6 +662,81 @@ class SweepRepository:
                 "SELECT object_id FROM observations WHERE sweep_id = ?", (sweep_id,)
             )
         }
+
+    def network_read_superseded(
+        self, observation: ObservationRecord, object_id: str, name: str, ifindex: int
+    ) -> bool:
+        """A newer inventory replaces all links. Targeted reads need not touch this one."""
+        return self._db.query_one(
+            """
+            SELECT 1 FROM observation_sweeps reviewed
+            JOIN observation_sweeps s ON s.host_id = reviewed.host_id
+              AND s.capability = reviewed.capability
+              AND (s.received_at, s.rowid) >= (reviewed.received_at, reviewed.rowid)
+            WHERE reviewed.sweep_id = ? AND (
+                (s.scope = 'inventory' AND s.sweep_id != reviewed.sweep_id)
+                OR s.status = 'failed' OR ? IN (SELECT value FROM json_each(s.missing))
+                OR EXISTS (
+                    SELECT 1 FROM observations o WHERE o.sweep_id = s.sweep_id
+                      AND o.observation_id != ? AND (o.object_id = ?
+                        OR json_extract(o.facts, '$.name') = ?
+                        OR json_extract(o.facts, '$.ifindex') = ?)
+                )
+            ) LIMIT 1
+            """,
+            (observation.sweep_id, name, observation.observation_id, object_id, name, ifindex),
+        ) is not None
+
+    def container_memberships(
+        self, host_id: str, left: str, right: str
+    ) -> tuple[set[str], set[str]] | None:
+        """Return recorded IDs only. The original daemon list count is not retained."""
+        sweeps = self._db.query(
+            """
+            SELECT sweep_id, object_count, provider_version,
+                   (capability = ? AND provider = ? AND scope = 'inventory'
+                    AND status = 'ok' AND missing = '[]' AND issues = '[]') AS eligible
+            FROM observation_sweeps WHERE host_id = ? AND sweep_id IN (?, ?)
+            """,
+            (CAPABILITY_DOCKER_CONTAINERS_OBSERVE, PROVIDER_DOCKER, host_id, left, right),
+        )
+        if len(sweeps) != 2:
+            return None
+        version = sweeps[0]["provider_version"]
+        # Docker serializes a missing Engine version as "unknown".
+        if version.strip().lower() in ("", "unknown") or version != sweeps[1]["provider_version"]:
+            raise IncompatibleInventory
+        # Bound both reads independently of the stored count and the caller's
+        # output limit. The current Docker inventory inspects at most 200 IDs.
+        maximum = 200
+        members = {}
+        for sweep in sweeps:
+            if not sweep["eligible"] or not 0 <= sweep["object_count"] <= maximum:
+                raise IncompatibleInventory
+            # Do not filter out bad rows: even one invalidates the comparison.
+            rows = self._db.query(
+                """
+                SELECT o.object_id,
+                       (o.host_id = ? AND o.capability = ? AND o.provider = ?
+                        AND o.provider_version = ? AND o.fidelity = 'complete' AND o.gaps = '[]'
+                        AND obj.host_id = o.host_id AND obj.kind = ?
+                        AND obj.identity_basis = 'provider_id') AS valid
+                FROM observations o LEFT JOIN objects obj ON obj.object_id = o.object_id
+                WHERE o.sweep_id = ? LIMIT ?
+                """,
+                (host_id, CAPABILITY_DOCKER_CONTAINERS_OBSERVE, PROVIDER_DOCKER,
+                 version, OBJECT_KIND_DOCKER_CONTAINER,
+                 sweep["sweep_id"], maximum + 1),
+            )
+            ids = {row["object_id"] for row in rows}
+            if (
+                len(rows) != sweep["object_count"] or len(ids) != len(rows)
+                or any(not row["valid"] or not re.fullmatch(r"obj_[0-9a-f]{32}", row["object_id"])
+                       for row in rows)
+            ):
+                raise InvalidMembership
+            members[sweep["sweep_id"]] = ids
+        return members[left], members[right]
 
     def facts_by_object(self, sweep_id: str) -> dict[str, dict[str, Any]]:
         """Read one sweep's fact snapshots in one query for coherent projection work."""
@@ -1661,6 +1773,7 @@ class RunPreviewRecord:
     verification_executed: bool
 
     published_at: str
+    profile_plan: str | None = None
 
     @classmethod
     def from_row(cls, row: sqlite3.Row | dict[str, Any]) -> "RunPreviewRecord":
@@ -1856,7 +1969,7 @@ _RUN_SELECT = """
            r.created_at, r.cancelled_at, r.finished_at,
            p.preview_id, p.preview_digest, p.digest_version,
            p.operation AS preview_operation,
-           p.change_kind,
+           p.change_kind, p.profile_plan,
            p.field, p.value_type, p.current_value, p.desired_value,
            p.action, p.observed_state, p.expected_state,
            p.intent_id, p.intent_version, p.intent_capability, p.intent_provider,
@@ -1916,11 +2029,14 @@ class ManagementPathRepository:
         another's. The ephemeral source port is deliberately not part of the match: it
         changes on every connection, so matching on it would mean no evidence was ever
         reusable and every read would need a write to answer.
+
+        Use append order, not wall time: a clock step backwards must not let an older
+        successful lookup mask the failure that superseded it. Timestamps govern TTL.
         """
         row = self._db.query_one(
             "SELECT * FROM management_path_observations "
             "WHERE host_id = ? AND transport_peer_address = ? AND local_endpoint_address = ? "
-            "ORDER BY observed_at DESC, rowid DESC LIMIT 1",
+            "ORDER BY rowid DESC LIMIT 1",
             (host_id, peer_address, local_endpoint_address),
         )
         return None if row is None else self._to_record(row)
@@ -2607,6 +2723,15 @@ class RunEventRepository:
 
     def __init__(self, database: Database) -> None:
         self._db = database
+
+    def operator_apply_decided(self, run_id: str) -> bool:
+        """Includes decisions that spent a pre-existing, genuine legacy grant."""
+        return self._db.query_one(
+            """SELECT 1 FROM run_events WHERE run_id = ? AND event = 'confirmation_consumed'
+               AND json_extract(detail, '$.purpose') = 'apply'
+               AND json_extract(detail, '$.decision_policy') = 'operator-choice/1'""",
+            (run_id,),
+        ) is not None
 
     def append(
         self,

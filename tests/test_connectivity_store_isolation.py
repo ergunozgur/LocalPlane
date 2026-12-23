@@ -15,25 +15,26 @@ from localplane.backend.config import Settings
 from tests.conftest import AuthenticatedTestClient, create_authenticated_app
 
 
-def fixture_context(tmp_path):
+def fixture_context(tmp_path, *, device_path=None, host_id="host"):
     db = open_database(tmp_path / "fixture.db")
     hosts, objects, sweeps = HostRepository(db), ObjectRepository(db), SweepRepository(db)
     agents, providers = AgentRepository(db), ProviderObservationRepository(db)
     now = datetime.now(timezone.utc).isoformat()
     boot = "11111111-1111-4111-8111-111111111111"
-    hosts.upsert({"host_id": "host", "identity_basis": "machine_id", "identity_confidence": "high", "boot_id": boot}, now)
-    agents.upsert("host", {"agent_instance_id": "agent", "agent_version": "1", "transport": "af_unix", "process_isolated": True,
+    hosts.upsert({"host_id": host_id, "identity_basis": "machine_id", "identity_confidence": "high", "boot_id": boot}, now)
+    agents.upsert(host_id, {"agent_instance_id": "agent", "agent_version": "1", "transport": "af_unix", "process_isolated": True,
                            "privilege": "unprivileged", "started_at": now}, "1", now)
-    identity = identify_interface("host", "eth0", None, None, None)
-    objects.upsert(identity.object_id, "host", "network.interface", identity.basis, identity.value, identity.confidence,
+    identity = identify_interface(host_id, "eth0", None, None, device_path)
+    objects.upsert(identity.object_id, host_id, "network.interface", identity.basis, identity.value, identity.confidence,
                    "eth0", "observed", "fixture", now)
-    sweeps.insert({"sweep_id": "inventory", "host_id": "host", "agent_instance_id": "agent", "capability": "network.observe",
+    sweeps.insert({"sweep_id": "inventory", "host_id": host_id, "agent_instance_id": "agent", "capability": "network.observe",
                    "provider": "fixture", "provider_version": "1", "status": "ok", "scope": "inventory",
                    "started_at": now, "completed_at": now, "received_at": now, "object_count": 1})
-    sweeps.insert_observation({"observation_id": "primary", "sweep_id": "inventory", "host_id": "host", "object_id": identity.object_id,
+    sweeps.insert_observation({"observation_id": "primary", "sweep_id": "inventory", "host_id": host_id, "object_id": identity.object_id,
         "capability": "network.observe", "provider": "fixture", "provider_version": "1", "method": "fixture",
         "fidelity": "complete", "observed_at": now, "received_at": now, "health_state": "unknown", "health_reason": "fixture",
-        "facts": {"ifindex": 2, "name": "eth0", "kind": "ethernet", "admin_up": True, "mtu": 1500, "operstate": "up", "carrier": True}, "evidence": {"primary": True}})
+        "facts": {"ifindex": 2, "name": "eth0", "kind": "ethernet", "admin_up": True, "mtu": 1500, "operstate": "up", "carrier": True,
+                  **({"device_path": device_path} if device_path else {})}, "evidence": {"primary": True}})
     ingestor = SimpleNamespace(hosts=hosts, objects=objects, sweeps=sweeps, provider_readings=providers)
     ctx = SimpleNamespace(database=db, ingestor=ingestor, settings=SimpleNamespace(freshness_ttl_s=60), client=SimpleNamespace())
     return ctx, identity.object_id, boot

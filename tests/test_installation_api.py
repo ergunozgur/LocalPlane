@@ -41,13 +41,26 @@ def test_fenced_startup_and_route_inventory(tmp_path, monkeypatch):
                 if method not in {"GET", "HEAD"}:
                     assert classify_request(method, path) != "read" or path in {
                         "/api/v1/storage/filesystems/observe",
+                        "/api/v1/system/clock/observe",
+                        "/api/v1/system/kernel/observe",
+                        "/api/v1/system/packages/observe",
                         "/api/v1/systemd/units/example/journal",
                         "/api/v1/docker/containers/example/logs",
                         "/api/v1/docker/containers/example/stats",
+                        "/api/v1/docker/containers/example/evidence",
                         "/api/v1/network/interfaces/example/connectivity/route",
+                        "/api/v1/network/interfaces/example/radio",
+                        "/api/v1/network/interfaces/example/neighbours",
+                        "/api/v1/network/interfaces/example/connectivity/profile/preview",
                     }, (method, path)
         for path in ("/api/v1/runs/example/apply", "/api/v1/runs/example/%61pply",
-                     "/api/v1/runs/example/apply/"):
+                     "/api/v1/runs/example/apply/", "/api/v1/runs/example/operator-apply",
+                     "/api/v1/changes/example/recovery/operator-retry",
+                     "/api/v1/changes/example/recovery/operator-release",
+                     "/api/v1/changes/example/recovery/profile-inspect",
+                     "/api/v1/changes/example/recovery/profile-release"):
+            if "operator-" in path or "profile-" in path:
+                assert classify_request("POST", path) == "control"
             response = client.post(path)
             assert response.status_code == 503, (path, response.status_code)
         for path in ("/api/v1/agent", "/api/v1/agent/", "/api/v1/%61gent/capabilities"):
@@ -251,7 +264,8 @@ def test_console_diagnostic_is_bound_to_startup_bytes(tmp_path):
     db.close()
 
 
-def test_active_startup_upgrades_real_schema_without_settling_run_or_lock(tmp_path, monkeypatch):
+@pytest.mark.parametrize("through", [16, 17, 18])
+def test_active_startup_upgrades_real_schema_without_settling_run_or_lock(tmp_path, monkeypatch, through):
     import shutil
     from localplane.backend import app as app_module
     from localplane.backend.auth import Authentication
@@ -273,6 +287,10 @@ def test_active_startup_upgrades_real_schema_without_settling_run_or_lock(tmp_pa
     before_lock = dict(db.query("SELECT * FROM object_write_locks")[0])
     db.close()
     shutil.copyfile(MIGRATIONS_DIR / "0016_authentication.sql", staged / "0016_authentication.sql")
+    if through >= 17:
+        shutil.copy(MIGRATIONS_DIR / "0017_profile_transaction.sql", staged)
+    if through >= 18:
+        shutil.copy(MIGRATIONS_DIR / "0018_operator_choice.sql", staged)
     monkeypatch.setattr("localplane.backend.db.database.MIGRATIONS_DIR", staged)
     monkeypatch.setattr(app_module, "_settle_interrupted_changes", lambda _: pytest.fail("settlement ran"))
     monkeypatch.setattr(app_module, "_initial_observation", lambda *_: pytest.fail("observation ran"))
@@ -286,7 +304,7 @@ def test_active_startup_upgrades_real_schema_without_settling_run_or_lock(tmp_pa
     auth = Authentication(TEST_MASTER_SECRET, bind_host=settings.bind_host)
     with AuthenticatedTestClient(app_module.create_app(settings, authentication=auth)) as client:
         db = client.app.state.context.database
-        assert db.query("SELECT MAX(version) FROM schema_migrations")[0][0] == 16
+        assert db.query("SELECT MAX(version) FROM schema_migrations")[0][0] == through
         assert dict(db.query("SELECT * FROM runs")[0]) == before_run
         assert dict(db.query("SELECT * FROM object_write_locks")[0]) == before_lock
         assert not db.query("PRAGMA foreign_key_check")

@@ -30,6 +30,7 @@ ends ``recovery_required`` saying what was asked for and what was seen instead.
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Any, Mapping
 
@@ -449,6 +450,7 @@ class ContainerLifecycleExecutor:
             )
         return {
             CORRELATION_CONTAINER_ID: container_id,
+            "host_id": record.host_id,
             CORRELATION_STATE: observation.facts.get("state"),
             CORRELATION_STARTED_AT: observation.facts.get("started_at"),
             "observation_id": observation.observation_id,
@@ -501,7 +503,22 @@ class ContainerLifecycleExecutor:
                 },
             )
 
-        mutation = answer.get("mutation") or {}
+        mutation = answer.get("mutation") if isinstance(answer, dict) else None
+        if (not isinstance(mutation, dict)
+                or mutation.get("attempt_id") != request.attempt_id
+                or mutation.get("action") != request.action
+                or mutation.get("container_id") != container_id
+                or mutation.get("provider") != PROVIDER_DOCKER
+                or mutation.get("method") != "unix_socket_http"
+                or answer.get("host_id") != request.correlation.get("host_id")
+                or not isinstance(answer.get("agent_instance_id"), str)
+                or not answer["agent_instance_id"]):
+            return MutationReport(
+                outcome=MutationOutcome.WRITE_UNKNOWN,
+                reason="unreadable_mutation_response",
+                attempt_id=request.attempt_id,
+                detail={"container_id": container_id},
+            )
         try:
             outcome = MutationOutcome(mutation.get("outcome"))
         except ValueError:
@@ -514,6 +531,16 @@ class ContainerLifecycleExecutor:
                 attempt_id=request.attempt_id,
                 detail={"mutation": mutation, "container_id": container_id},
             )
+        # There is no later receipt lookup. Persist completion separately from
+        # the effect of this attempt, and never trust an inconsistent success.
+        completed = _request_completed(mutation, outcome)
+        if not completed and outcome is MutationOutcome.WRITTEN:
+            return MutationReport(
+                outcome=MutationOutcome.WRITE_UNKNOWN,
+                reason="unreadable_mutation_response",
+                attempt_id=request.attempt_id,
+                detail={"container_id": container_id},
+            )
         return MutationReport(
             outcome=outcome,
             reason=str(mutation.get("reason") or "unstated"),
@@ -523,6 +550,8 @@ class ContainerLifecycleExecutor:
             method=mutation.get("method"),
             detail={
                 "container_id": container_id,
+                "reply_attempt_id": request.attempt_id,
+                "handler_reply_validated": completed,
                 "action": mutation.get("action"),
                 "http_status": mutation.get("http_status"),
                 "daemon_detail": mutation.get("detail") or {},
@@ -578,13 +607,9 @@ class ContainerLifecycleExecutor:
         moved. That is the daemon's own authoritative record of the event, not an inference.
         """
         state = facts.get("state")
-        if not isinstance(state, str) or not state:
+        if not isinstance(state, str) or state not in tuple(LifecycleState):
             return ProofOfState(
                 VerificationOutcome.VALUE_UNREADABLE, reason="container_state_unreadable"
-            )
-        if state != expectation.state:
-            return ProofOfState(
-                VerificationOutcome.MISMATCH, state=state, reason="observed_state_differs"
             )
         # The daemon's two answers must agree before either is treated as a result.
         if is_running(facts) is None:
@@ -593,22 +618,27 @@ class ContainerLifecycleExecutor:
                 state=state,
                 reason="daemon_state_and_running_flag_disagree",
             )
-        if self._action is not LifecycleAction.RESTART:
-            return ProofOfState(VerificationOutcome.VERIFIED, state=state)
-
-        before = expectation.correlation.get(CORRELATION_STARTED_AT)
-        after = facts.get("started_at")
-        if not isinstance(after, str) or not after:
+        if self._action is LifecycleAction.RESTART:
+            # Only a never-started container has a legitimate absent baseline.
+            # Do not let an unreadable or regressed reading seed a retry either.
+            before = expectation.correlation.get(CORRELATION_STARTED_AT)
+            after = facts.get("started_at")
+            was, now = _start_instant(before), _start_instant(after)
+            never_started = (before is None
+                             and expectation.correlation.get(CORRELATION_STATE) == LifecycleState.CREATED)
+            still_created = never_started and state == LifecycleState.CREATED and after is None
+            if ((was is None and not never_started) or (now is None and not still_created)
+                    or (was is not None and now is not None and now < was)):
+                return ProofOfState(VerificationOutcome.VALUE_UNREADABLE, state=state,
+                                    reason="started_at_unreadable")
+            if state == expectation.state and now == was:
+                return ProofOfState(
+                    VerificationOutcome.MISMATCH, state=state,
+                    reason="container_did_not_start_again",
+                )
+        if state != expectation.state:
             return ProofOfState(
-                VerificationOutcome.VALUE_UNREADABLE,
-                state=state,
-                reason="started_at_unreadable",
-            )
-        if not _started_again(before, after):
-            return ProofOfState(
-                VerificationOutcome.MISMATCH,
-                state=state,
-                reason="container_did_not_start_again",
+                VerificationOutcome.MISMATCH, state=state, reason="observed_state_differs"
             )
         return ProofOfState(VerificationOutcome.VERIFIED, state=state)
 
@@ -683,23 +713,49 @@ def build_executors(
     }
 
 
-def _started_again(before: Any, after: str) -> bool:
-    """Whether Docker's record of the last start moved. The proof a restart happened.
-
-    Compared as instants where both parse, so that "later" means later rather than
-    lexicographically larger, and as text where they do not — two different values from the
-    same daemon in the same format are two different starts either way. A container that was
-    not running before has no previous instant at all, and any instant then proves it
-    started.
-    """
-    if not isinstance(before, str) or not before:
-        return True
-    if before == after:
+def _request_completed(mutation: dict[str, Any], outcome: MutationOutcome) -> bool:
+    """Only for a correlated provider reply, never a backend transport exception."""
+    detail = mutation.get("detail")
+    if not isinstance(detail, dict):
         return False
-    was, now = parse_docker_instant(before), parse_docker_instant(after)
-    if was is None or now is None:
-        return True
-    return now > was
+    status = mutation.get("http_status")
+    reason = mutation.get("reason")
+    if detail.get("dispatched") is False:
+        # The provider sets this bit before writing anything to the daemon.
+        # In contrast, IPC only marks dispatch *after* a buffered frame write.
+        return (outcome is MutationOutcome.NOT_WRITTEN and status is None
+                and reason in ("permission_denied", "daemon_not_answering",
+                               "socket_error", "http_protocol_error"))
+    if detail.get("dispatched") is not True or type(status) is not int:
+        return False
+    if outcome is MutationOutcome.WRITTEN:
+        return status == 204 and reason == "daemon_acknowledged"
+    if outcome is MutationOutcome.NOT_WRITTEN:
+        return (status, reason) in (
+            (304, "already_in_that_state"), (400, "bad_request"),
+            (404, "container_not_found"), (409, "conflict"),
+        )
+    # A synchronous error response can establish handler completion without
+    # establishing effect. Do not infer this from a timeout or gateway error.
+    return status in (401, 403, 405, 500) and reason == "daemon_error"
+
+
+def _start_instant(raw: Any) -> tuple[datetime, int] | None:
+    """Require a complete, zoned Docker timestamp; compare all nine fractional digits."""
+    if not isinstance(raw, str):
+        return None
+    match = re.fullmatch(
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
+        r"(?:\.([0-9]{1,9}))?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])", raw,
+    )
+    if not match:
+        return None
+    instant = parse_docker_instant(raw)
+    if instant is None:
+        return None
+    # The shared display parser retains microseconds. Keep the remaining
+    # nanoseconds for comparisons of starts within that same microsecond.
+    return instant, int((match[1] or "").ljust(9, "0")[6:])
 
 
 def _parse(raw: str) -> datetime | None:

@@ -1,5 +1,5 @@
 .grid { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: 16px; align-items: start; }
-.path { display: block; white-space: pre-wrap; overflow-wrap: anywhere; }
+.path { display: block; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mono); unicode-bidi: isolate; }
 .coverage { display: grid; gap: 5px; margin-bottom: 16px; font-size: 12px; overflow-wrap: anywhere; }
 .controls { display: flex; flex-wrap: wrap; gap: 12px; }
 .controls label { display: grid; gap: 4px; font-size: 11px; min-width: 0; }

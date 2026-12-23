@@ -22,6 +22,7 @@ refuses what the code above it might one day get wrong.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from dataclasses import replace
 
@@ -46,6 +47,7 @@ from localplane.backend.domain.runs import (
 )
 from localplane.backend.domain.self_impact import SelfImpactStatus
 from localplane.backend.domain.systemd_lifecycle import (
+    AuthorizationAssessment,
     SystemdServiceAction,
     assess_lifecycle_protection,
 )
@@ -237,7 +239,8 @@ def test_an_operation_with_no_derivation_at_all_is_unaffected():
 # ------------------------------------------------------------------ what the store refuses
 
 
-def _seed(database, *, eligibility: str, self_impact: str | None, digest_version: int = 6):
+def _seed(database, *, eligibility: str, self_impact: str | None, digest_version: int = 6,
+          authorization: str | None = None):
     """One systemd preview and its Run, published under the given eligibility.
 
     Seeded rather than planned because the fixture controls the stored eligibility
@@ -248,6 +251,10 @@ def _seed(database, *, eligibility: str, self_impact: str | None, digest_version
     from tests.test_runs import _seed_a_published_plan
 
     _seed_a_published_plan(database)
+    context = _hosted()
+    if authorization is None:
+        authorization = json.dumps(AuthorizationAssessment.not_preflighted(
+            context.target_unit, context.action).as_dict())
     row = dict(database.query("SELECT * FROM run_previews")[0])
     row.update({
         "preview_id": "prv_si", "preview_digest": "sha256:si",
@@ -258,7 +265,7 @@ def _seed(database, *, eligibility: str, self_impact: str | None, digest_version
         "field": None, "value_type": None, "current_value": None, "desired_value": None,
         "intent_id": None, "intent_version": None, "intent_capability": None,
         "intent_provider": None, "drift_finding_id": None,
-        "authorization_assessment": "{}", "lifecycle_context": "{}",
+        "authorization_assessment": authorization, "lifecycle_context": json.dumps(context.as_dict()),
         "self_impact": self_impact,
         "execution_availability": "available", "execution_eligibility": eligibility,
     })
@@ -564,7 +571,57 @@ def test_a_grant_is_still_refused_when_the_plan_no_longer_holds(database):
             runs.get("run_si"), preview_id="prv_si", acknowledge=True,
             expected_preview_digest="sha256:si", management_path=_unknown_path())
     assert raised.value.code == "preview_stale"
+    assert raised.value.detail["reasons"][0]["code"] == "observation_stale"
     assert database.query("SELECT * FROM run_confirmations") == []
+
+
+@pytest.mark.parametrize("authorization", [
+    "{}", "null", '{"exact":false}',
+    json.dumps(AuthorizationAssessment.not_preflighted(
+        "target.service", SystemdServiceAction.RESTART).as_dict() | {"exact": 0}),
+])
+def test_unreadable_authorization_cannot_grant_an_override(database, authorization):
+    _assert_invalid_authorization(database, authorization)
+
+
+@pytest.mark.parametrize("changed", [
+    {"exact": True}, {"canonical_target": "other.service"}, {"verb": "stop"},
+    {"authority": "other"}, {"decision_point": "preview"},
+    {"action_id": "other"}, {"reason": "already_authorized"},
+])
+def test_contradictory_authorization_cannot_grant_an_override(database, changed):
+    context = _hosted()
+    document = AuthorizationAssessment.not_preflighted(
+        context.target_unit, context.action).as_dict() | changed
+    assert AuthorizationAssessment.from_dict(document).as_dict() == document
+    _assert_invalid_authorization(database, json.dumps(document))
+
+
+def _assert_invalid_authorization(database, authorization):
+    from localplane.backend.runs import RunRefused
+
+    with database.transaction():
+        _seed(database, eligibility="self_impact_override_required",
+              self_impact=ELIGIBLE_DOCUMENT, authorization=authorization)
+    runs, changes = _services(database)
+    with pytest.raises(RunRefused) as raised:
+        changes.grant_self_impact_override(
+            runs.get("run_si"), preview_id="prv_si", acknowledge=True,
+            expected_preview_digest="sha256:si", management_path=_unknown_path())
+    assert raised.value.code == "preview_stale"
+    assert raised.value.detail["reasons"][0]["code"] == "invalid_authorization_assessment"
+    assert database.query("SELECT * FROM run_confirmations") == []
+
+
+@pytest.mark.parametrize("version", [4, 5])
+def test_legacy_lifecycle_preview_retains_its_published_assessment(database, version):
+    with database.transaction():
+        _seed(database, eligibility="blocked", self_impact=None, digest_version=version)
+    runs, _ = _services(database)
+    plan = runs.published_plan(runs.get("run_si"))
+    assert plan.authorization == AuthorizationAssessment.not_preflighted(
+        plan.lifecycle_context.target_unit, SystemdServiceAction.RESTART)
+    assert plan.self_impact is None
 
 
 def test_spending_an_override_that_was_never_granted_is_refused(database):

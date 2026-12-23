@@ -81,6 +81,13 @@ class HostIdentity:
         }
 
 
+def machine_host_id(machine_id: str) -> str:
+    if not _MACHINE_ID_RE.fullmatch(machine_id):
+        raise HostIdentityUnavailable()
+    digest = hmac.new(machine_id.encode("ascii"), _APP_ID, sha256).hexdigest()
+    return f"host_{digest[:32]}"
+
+
 def identify_host(root: Path | str = "/", uname: os.uname_result | None = None) -> HostIdentity:
     """Read this host's identity.
 
@@ -96,8 +103,7 @@ def identify_host(root: Path | str = "/", uname: os.uname_result | None = None) 
     configured_hostname = _read_text(root / "etc/hostname")
 
     if machine_id is not None:
-        digest = hmac.new(machine_id.encode("ascii"), _APP_ID, sha256).hexdigest()
-        host_id = f"host_{digest[:32]}"
+        host_id = machine_host_id(machine_id)
         confidence = "high"
     else:
         gaps.append("machine_id")

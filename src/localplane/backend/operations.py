@@ -667,6 +667,11 @@ class InterfaceMtuExecutor:
             mutation=mutation,
             detail={
                 "guard_id": guard_id,
+                "reported_guard_id": guard.get("guard_id"),
+                "reported_holder_id": guard.get("holder_id"),
+                "host_id": answer.get("host_id"),
+                "reversal_attempt_id": guard.get("attempt_id"),
+                "armed_at": guard.get("armed_at"),
                 "expires_at": guard.get("expires_at"),
                 "window_s": guard.get("window_s"),
             },

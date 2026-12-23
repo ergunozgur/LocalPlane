@@ -95,7 +95,7 @@ vi.mock('@/api/endpoints', () => ({ endpoints: mocks }));
 
 function LocationProbe(): JSX.Element {
   const location = useLocation();
-  return <span data-testid="location">{location.pathname}</span>;
+  return <span data-testid="location">{location.pathname}{location.search}</span>;
 }
 
 function RecordRoute(): JSX.Element {
@@ -197,6 +197,27 @@ describe('service action search reads', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
+  it('keeps stale and unconfirmed targets searchable but out of Run', async () => {
+    const unit = unitTemplate.units[0]!;
+    mocks.systemdUnits.mockResolvedValue({ ...unitTemplate, count: 3, units: [
+      { ...unit, object_id: 'old', observation: { ...unit.observation!, freshness: 'stale' } },
+      { ...unit, object_id: 'absent', observed_in_latest_sweep: false },
+      { ...unit, object_id: 'unknown', observation: null },
+    ] } satisfies SystemdUnitList);
+    await openActions('>');
+    await screen.findByText(/No loaded services were returned/);
+    const input = screen.getByRole('combobox');
+    fireEvent.change(input, { target: { value: 'journal' } });
+    expect(screen.getAllByRole('option')).toHaveLength(3);
+    for (const value of ['> journal', '> settings', '> host record', '> logs', '> restart old', '> apply']) {
+      fireEvent.change(input, { target: { value } });
+      expect(screen.queryByRole('option')).toBeNull();
+      fireEvent.keyDown(input, { key: 'Enter' });
+      expect(input).toHaveFocus();
+    }
+    expect(mocks.systemdUnits).toHaveBeenCalledTimes(1);
+  });
+
   it('ignores an aborted old inventory after reopen, bounds action results and refines by ID', async () => {
     const old = deferred<SystemdUnitList>();
     const many: SystemdUnitList = { ...unitTemplate, count: 15, units: Array.from({ length: 15 }, (_, index) => ({
@@ -220,6 +241,187 @@ describe('service action search reads', () => {
   });
 });
 
+describe('search destinations', () => {
+  it('prioritizes exact names across competing tab keywords, aliases and service actions', async () => {
+    const base = unitTemplate.units[0]!;
+    const similar = Array.from({ length: 42 }, (_, index) => ({
+      ...base, canonical_id: `a${index}-web.service`, object_id: `other-${index}`,
+    }));
+    const unit = { ...base, canonical_id: 'web.service', names: ['site.service'], object_id: 'chosen', active_state: 'inactive' };
+    mocks.systemdUnits.mockResolvedValue({ ...unitTemplate, count: 43, units: [...similar, unit] } satisfies SystemdUnitList);
+    mocks.containers.mockResolvedValue({ containers: [{ name: 'journal', object_id: 'ct' }] });
+    const user = userEvent.setup();
+    renderSearch();
+    await user.click(screen.getByRole('button', { name: /Search objects/ }));
+    const input = screen.getByRole('combobox');
+    const search = (value: string) => fireEvent.change(input, { target: { value } });
+    search('journal');
+    await screen.findByText(/Showing the first 40/);
+    expectSelection('Open Workloads container journal, ct');
+    search('journal web.service');
+    expectSelection('Open System tab Journal · web.service, chosen');
+    search('site.service journal');
+    expectSelection('Open System tab Journal · web.service, chosen');
+    search('> start web.service');
+    expectSelection('Stage start web.service, chosen');
+    search('logs journal');
+    expectSelection('Open Workloads tab Logs · journal, ct');
+    await user.keyboard('{Enter}');
+    expect(screen.getByTestId('location').textContent).toBe('/workloads/ct?tab=logs');
+  });
+
+  it('surfaces the exact ID before longer prefix collisions in both modes', async () => {
+    const units = Array.from({ length: 44 }, (_, index) => ({
+      ...unitTemplate.units[0]!, canonical_id: 'same.service', object_id: `unit-1${index}`,
+    }));
+    units.push({ ...units[0]!, object_id: 'unit-1' });
+    mocks.systemdUnits.mockResolvedValue({ ...unitTemplate, count: units.length, units });
+    renderSearch();
+    await userEvent.click(screen.getByRole('button', { name: /Search objects/ }));
+    const input = screen.getByRole('combobox');
+    fireEvent.change(input, { target: { value: 'journal unit-1' } });
+    await screen.findByText(/Showing the first 40/);
+    expectSelection('Open System tab Journal · same.service, unit-1');
+    expect(screen.getAllByRole('option')[1]).toHaveAttribute('data-duplicate');
+    fireEvent.change(input, { target: { value: '> restart unit-1' } });
+    expectSelection('Stage restart same.service, unit-1');
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(screen.getByTestId('location').textContent).toBe('/system/unit-1?tab=lifecycle&operation=systemd.service.restart&target=unit-1');
+  });
+
+  it('reserves local routes under the cap, with a failed source and matching names', async () => {
+    const list = networkList(48);
+    mocks.interfaces.mockResolvedValue({ ...list, interfaces: list.interfaces.map((row) => ({
+      ...row, name: `storage-settings-traffic-${row.name}`,
+    })) });
+    mocks.systemdUnits.mockRejectedValue(new Error('offline'));
+    const user = userEvent.setup();
+    renderSearch();
+    await user.click(screen.getByRole('button', { name: /Search objects/ }));
+    expect(await screen.findByRole('status')).toHaveTextContent('System');
+    expect(screen.getAllByRole('option')).toHaveLength(40);
+    expect(screen.getByRole('option', { name: 'Open Network view Neighbours' })).toBeVisible();
+    for (const label of ['Startup', 'Clock', 'Kernel', 'Packages']) {
+      expect(screen.getByRole('option', { name: `Open System view ${label}` })).toBeVisible();
+    }
+    expect(screen.getByRole('option', { name: 'Open Storage view Filesystems' })).toBeVisible();
+    expect(screen.getByRole('option', { name: 'Open Host view Host record' })).toBeVisible();
+    expect(screen.getByRole('option', { name: 'Open Console view Settings' })).toBeVisible();
+    const input = screen.getByRole('combobox');
+    fireEvent.change(input, { target: { value: 'provenance' } });
+    expectSelection('Open Host view Host record');
+    expect(screen.getAllByRole('option')).toHaveLength(40);
+    fireEvent.change(input, { target: { value: 'storage' } });
+    expectSelection('Open Storage view Filesystems');
+    await user.keyboard('{ArrowDown}');
+    fireEvent.change(input, { target: { value: 'settings' } });
+    expectSelection('Open Console view Settings');
+    fireEvent.change(input, { target: { value: 'traffic' } });
+    expectSelection('Open Network view Traffic');
+    expect(screen.getAllByRole('option')).toHaveLength(40);
+    await user.keyboard('{Enter}');
+    expect(screen.getByTestId('location').textContent).toBe('/network?view=traffic');
+    for (const source of Object.values(mocks)) expect(source).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([['Routes', 'Routes'], ['DNS', 'DNS'], ['neighbor cache', 'Neighbours'], ['failover replay', 'Uplinks']])(
+    'opens %s without selecting an arbitrary source', async (query, name) => {
+    const user = userEvent.setup();
+    renderSearch();
+    await user.click(screen.getByRole('button', { name: /Search objects/ }));
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: query } });
+    expectSelection(`Open Network view ${name}`);
+    await user.keyboard('{Enter}');
+    expect(screen.getByTestId('location').textContent).toBe(`/network?view=${name.toLowerCase()}`);
+  });
+
+  it('finds MTU recovery history and the exact original Change even after hold release', async () => {
+    mocks.changes.mockResolvedValue(changes);
+    const user = userEvent.setup();
+    renderSearch();
+    await user.click(screen.getByRole('button', { name: /Search objects/ }));
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'mtu recovery' } });
+    await screen.findByRole('option', { name: /record\/id/ });
+    expectSelection('Open Operations view Runs and changes');
+    await user.keyboard('{ArrowDown}{Enter}');
+    expect(screen.getByTestId('location').textContent).toBe('/operations/changes/record%2Fid%3F%23');
+  });
+
+  it('offers radio tabs only for the matching interface kinds and encodes the exact ID', async () => {
+    const list = networkList(3);
+    mocks.interfaces.mockResolvedValue({ ...list, interfaces: list.interfaces.map((row, i) => ({
+      ...row, interface_kind: ['wireless', 'wwan', 'ethernet'][i],
+    })) });
+    const user = userEvent.setup();
+    renderSearch();
+    await user.click(screen.getByRole('button', { name: /Search objects/ }));
+    const input = screen.getByRole('combobox');
+    fireEvent.change(input, { target: { value: 'radio' } });
+    expect(await screen.findAllByRole('option')).toHaveLength(2);
+    expect(screen.getByRole('option', { name: /Modem · network-1/ })).toBeVisible();
+    for (const value of ['wifi network-0', 'access point', 'hotspot network-0']) {
+      fireEvent.change(input, { target: { value } });
+      expect(screen.getByRole('option')).toHaveAccessibleName('Open Network tab Wi-Fi · network-0, shared/id?#');
+    }
+    await user.keyboard('{Enter}');
+    expect(screen.getByTestId('location').textContent).toBe('/network/shared%2Fid%3F%23?tab=radio');
+  });
+
+  it('offers only assembled tabs and preserves the exact route of an explicit tab selection', async () => {
+    const pending = deferred<NetworkInterfaceList>();
+    mocks.interfaces.mockReturnValue(pending.promise);
+    const base = unitTemplate.units[0]!;
+    mocks.systemdUnits.mockResolvedValue({ ...unitTemplate, count: 3, units: [
+      { ...base, unit_type: 'timer', object_id: 'clock', service: null },
+      { ...base, object_id: 'missing', service: null },
+      { ...base, object_id: 'unit/id?#', canonical_id: 'worker.service', names: ['alias.service'] },
+    ] } satisfies SystemdUnitList);
+    const user = userEvent.setup();
+    renderSearch();
+    await user.click(screen.getByRole('button', { name: /Search objects/ }));
+    const input = screen.getByRole('combobox');
+    fireEvent.change(input, { target: { value: 'journal' } });
+    expect(screen.getByRole('option')).toHaveAccessibleName('Open System tab Journal · worker.service, unit/id?#');
+    fireEvent.change(input, { target: { value: 'timeline' } });
+    expect(screen.getAllByRole('option')).toHaveLength(2);
+    expect(screen.getByRole('option', { name: /tab Timeline .*missing$/ })).toBeVisible();
+    expect(screen.getByRole('option', { name: /tab Timeline .*unit\/id\?#$/ })).toBeVisible();
+    fireEvent.change(input, { target: { value: 'timer clock' } });
+    expect(screen.getByRole('option')).toHaveAccessibleName(/tab Timer .*clock/);
+    fireEvent.change(input, { target: { value: 'journal alias.service' } });
+    expectSelection('Open System tab Journal · worker.service, unit/id?#');
+    fireEvent.change(input, { target: { value: 'relationships' } });
+    await user.keyboard('{ArrowDown}{ArrowDown}');
+    const chosen = expectSelection('Open System tab Relationships · worker.service, unit/id?#');
+    pending.resolve(networkList());
+    await screen.findByRole('option', { name: /tab Relationships · network-0/ });
+    expect(screen.getByRole('option', { selected: true })).toBe(chosen);
+    await user.keyboard('{Enter}');
+    expect(screen.getByTestId('location').textContent).toBe('/system/unit%2Fid%3F%23?tab=relationships');
+  });
+
+  it('keeps views navigable after total failure without offering a stale tab on reopen', async () => {
+    mocks.systemdUnits.mockResolvedValueOnce(systemList());
+    for (const source of Object.values(mocks)) source.mockRejectedValue(new Error('offline'));
+    const user = userEvent.setup();
+    renderSearch();
+    const trigger = screen.getByRole('button', { name: /Search objects/ });
+    await user.click(trigger);
+    await user.type(screen.getByRole('combobox'), 'journal');
+    expect(screen.getAllByRole('option')).toHaveLength(2);
+    await user.keyboard('{Escape}');
+    await user.click(trigger);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Only views are available');
+    const input = screen.getByRole('combobox');
+    fireEvent.change(input, { target: { value: 'journal' } });
+    expect(screen.queryByRole('option')).toBeNull();
+    fireEvent.change(input, { target: { value: 'timers' } });
+    await user.keyboard('{Enter}');
+    expect(screen.getByTestId('location').textContent).toBe('/system?type=timer');
+    expect(trigger).toHaveFocus();
+  });
+});
+
 describe('global object search', () => {
   it.each([
     ['runs', runs, ['record/id?#', 'obj_run', 'worker.service', 'systemd.service.restart', 'preview']],
@@ -230,12 +432,14 @@ describe('global object search', () => {
     const user = userEvent.setup();
     renderSearch();
     await user.click(screen.getByRole('button', { name: /search objects/i }));
-    await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(4));
+    await screen.findByRole('option', { name: /record\/id/ });
     const input = screen.getByRole('combobox');
     for (const field of fields) {
       fireEvent.change(input, { target: { value: `  ${field.toUpperCase()}  ` } });
-      expect(screen.getAllByRole('option')).toHaveLength(1);
-      expect(screen.getByRole('option')).toHaveTextContent('record/id?#');
+      // MTU also finds Intent and drift and the Operations history view.
+      expect(screen.getAllByRole('option'), field).toHaveLength(field === 'mtu' ? 3 : ['uplink', 'drift'].includes(field) ? 2 : 1);
+      if (field === 'mtu') expect(screen.getByRole('option', { name: /Open Network tab Intent and drift/ })).toBeVisible();
+      expect(screen.getByRole('option', { name: /record\/id/ })).toHaveTextContent('record/id?#');
     }
     fireEvent.change(input, { target: { value: 'evidence-only-marker' } });
     expect(screen.queryAllByRole('option')).toHaveLength(0);
@@ -256,7 +460,7 @@ describe('global object search', () => {
     const user = userEvent.setup();
     renderSearch();
     await user.click(screen.getByRole('button', { name: /search objects/i }));
-    await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(7));
+    await waitFor(() => expect(screen.getAllByRole('option', { name: /Open (Runs|Changes|Findings) (run|change|finding) / })).toHaveLength(4));
     const options = { signal: expect.any(AbortSignal) };
     expect(mocks.runs).toHaveBeenCalledWith({ state: 'all', limit: 50 }, options);
     expect(mocks.changes).toHaveBeenCalledWith({ limit: 100 }, options);
@@ -283,7 +487,7 @@ describe('global object search', () => {
     renderSearch();
     await user.click(screen.getByRole('button', { name: /search objects/i }));
     await screen.findByRole('option', { name: /Open Changes/ });
-    await user.keyboard('{ArrowUp}');
+    await user.keyboard('{ArrowDown}');
     const chosen = screen.getByRole('option', { selected: true });
     expect(chosen).toHaveAccessibleName(/Open Changes/);
     expect(screen.getByRole('status')).toHaveTextContent('System, Findings');
@@ -311,7 +515,10 @@ describe('global object search', () => {
     await user.keyboard('{ArrowDown}{ArrowDown}{ArrowDown}');
     expect(screen.getByRole('option', { selected: true })).toHaveAccessibleName(/run_1,/);
     pending.resolve(networkList(40));
-    await screen.findByText('network-39');
+    await screen.findByText('network-16');
+    expect(screen.queryByText('network-17')).not.toBeInTheDocument();
+    expect(screen.getAllByRole('option', { name: / view / })).toHaveLength(23);
+    expect(screen.getAllByRole('option')).toHaveLength(40);
     expect(screen.queryAllByRole('option', { selected: true })).toHaveLength(0);
     await user.keyboard('{Enter}');
     expect(screen.getByTestId('location').textContent).toBe('/');
@@ -368,23 +575,25 @@ describe('global object search', () => {
     await user.keyboard('{ArrowDown}');
     expectSelection(systemB);
     pending.resolve(networkList(40));
-    await screen.findByText('network-39');
+    await screen.findByText('network-16');
+    expect(screen.queryByText('network-17')).not.toBeInTheDocument();
     expect(screen.getAllByRole('option')).toHaveLength(40);
     expect(screen.queryByText('system-1.service')).not.toBeInTheDocument();
     expect(screen.queryAllByRole('option', { selected: true })).toHaveLength(0);
+    expect(screen.getByRole('status')).toHaveTextContent('Selection no longer visible');
     expect(screen.getByRole('combobox')).not.toHaveAttribute('aria-activedescendant');
     await user.keyboard('{Enter}');
     expect(screen.getByTestId('location')).toHaveTextContent(/^\/$/);
     expect(screen.getByRole('dialog')).toBeInTheDocument();
     await user.keyboard(`{${arrow}}`);
-    const index = arrow === 'ArrowDown' ? 0 : 39;
-    const id = index === 0 ? 'shared/id?#' : 'network/39';
-    expectSelection(`Open Network interface network-${index}, ${id}`);
+    const first = arrow === 'ArrowDown';
+    const choice = first ? 'Open Network interface network-0, shared/id?#' : 'Open Console view Settings';
+    expectSelection(choice);
     // Ordinary wrapping continues from the newly chosen visible identity.
     await user.keyboard(arrow === 'ArrowDown' ? '{ArrowUp}{ArrowDown}' : '{ArrowDown}{ArrowUp}');
-    expectSelection(`Open Network interface network-${index}, ${id}`);
+    expectSelection(choice);
     await user.keyboard('{Enter}');
-    expect(screen.getByTestId('location').textContent).toBe(`/network/${encodeURIComponent(id)}`);
+    expect(screen.getByTestId('location').textContent).toBe(first ? '/network/shared%2Fid%3F%23' : '/settings');
   });
 
   it('follows default-first arrivals and resets explicit selection on query changes and reopen', async () => {
@@ -402,10 +611,10 @@ describe('global object search', () => {
     await screen.findByText('network-0');
     const first = 'Open Network interface network-0, shared/id?#';
     expectSelection(first);
-    await user.keyboard('{ArrowUp}');
+    await user.keyboard('{ArrowDown}{ArrowDown}');
     expectSelection(systemB);
     const input = screen.getByRole('combobox');
-    await user.type(input, 'system');
+    await user.type(input, 'system-');
     expectSelection('Open System systemd unit system-0.service, system/a');
     await user.type(input, '-missing');
     expect(screen.queryAllByRole('option')).toHaveLength(0);
@@ -577,7 +786,7 @@ describe('global object search', () => {
 
     expect(await screen.findByText('No objects or recent records were returned by the available sources.')).toBeInTheDocument();
     await user.type(screen.getByRole('combobox'), 'missing');
-    expect(screen.getByText('No loaded objects or records match “missing”.')).toBeInTheDocument();
+    expect(screen.getByText('No available views, tabs, objects or records match “missing”.')).toBeInTheDocument();
   });
 
   it('bounds displayed results and reports truncation without refetching while typing', async () => {

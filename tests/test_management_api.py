@@ -527,6 +527,7 @@ def test_adopting_and_releasing_gained_no_ability_to_mutate(client: TestClient):
     assert mutating == {
         "network.interface.set_mtu",
         "network.interface.mtu_guard",
+        "network.profile.ipv4_static",
         "docker.container.lifecycle",
         "systemd.service.lifecycle",
     }

@@ -1622,6 +1622,8 @@ def test_only_the_migrations_that_declared_it_suspend_foreign_keys():
         "0014_self_impact_override.sql",
         "0015_systemd_lifecycle_changes.sql",
         "0016_authentication.sql",
+        "0017_profile_transaction.sql",
+        "0018_operator_choice.sql",
     ]
 
 

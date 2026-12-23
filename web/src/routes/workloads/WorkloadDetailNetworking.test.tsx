@@ -21,6 +21,8 @@ function expectNetworkingReadsOnly(): void {
   const calls = vi.mocked(fetch).mock.calls;
   const expectedPaths = new Set([
     '/api/v1/docker/containers/obj_ct',
+    '/api/v1/docker/containers',
+    '/api/v1/host',
     '/api/v1/findings',
     '/api/v1/changes',
     '/api/v1/runs',
@@ -81,7 +83,7 @@ describe('container Networking tab', () => {
   it.each([
     ['host', 'Shares the host network namespace', 'Docker reported no attachment rows for host networking'],
     ['none', 'Docker reports no network attachment', 'Docker reported no attachment rows for this mode'],
-    ['container:shared-id', 'Shares another container network namespace', 'Docker reported no attachment rows for this shared network namespace'],
+    ['container:shared-id', 'Requests another container’s network stack', 'This mode can have no separate attachments'],
   ])('keeps %s empty records contextual', async (networkMode, context, empty) => {
     const container: DockerContainer = {
       ...(BACKEND['/api/v1/docker/containers/obj_ct'] as DockerContainer),

@@ -3,7 +3,10 @@ import base64
 import hashlib
 import importlib.util
 import json
+import posixpath
+import re
 import subprocess
+import tarfile
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 
@@ -35,13 +38,16 @@ def source(tmp_path):
     (root / "src/localplane/backend/db/migrations/0001_initial.sql").write_text("CREATE TABLE fixture(value TEXT);\n")
     (root / "packaging").mkdir()
     (root / "packaging/runtime-constraints.txt").write_text("fixture==1.0\n")
-    (root / "packaging/README.md").write_text("# Build fixture\n")
     for name in ("localplane-agent.service", "localplane-backend.service"):
         (root / "packaging" / name).write_text("[Service]\nExecStart=@RELEASE_ROOT@/bin/localplane-agent\n")
     (root / "LICENSE").write_text("fixture license\n")
     (root / "docs").mkdir()
-    for name in ("installation.md", "maintenance-and-update.md"):
-        (root / "docs" / name).write_text("# Fixture instructions\n")
+    (root / "scripts").mkdir()
+    for name in ("docs/installation.md", "docs/maintenance-and-update.md", "docs/connectivity.md",
+                 "docs/wifi-join-plan.md", "docs/operator-decision-api.md", "docs/service-restart.md",
+                 "packaging/README.md", "packaging/restart.rules.example",
+                 "scripts/check_restart_policy.py"):
+        (root / name).write_bytes((Path(__file__).parents[1] / name).read_bytes())
     (root / "pyproject.toml").write_text('[project]\nversion="1.0"\n')
     return root
 
@@ -50,6 +56,47 @@ def fake_dependencies(root, pins):
     assert pins == {"fixture": "1.0"}
     builder.put(root, "vendor/fixture.py", b"VALUE=1\n")
     return [{"name": "fixture", "version": "1.0", "sha256": "1" * 64}]
+
+
+def test_optional_restart_assets_are_inert_linked_and_verified(tmp_path, monkeypatch):
+    from localplane import build_identity
+
+    repo = source(tmp_path)
+    monkeypatch.setattr(builder, "copy_dependencies", fake_dependencies)
+    monkeypatch.setattr(builder, "source_identity", lambda _: {
+        "source_commit": "a" * 40, "source_tree": "b" * 40, "source_dirty": False})
+    bundle = builder.build_release(repo, tmp_path / "out", console=console(tmp_path), compile_console=False)
+    helper = "scripts/check_restart_policy.py"
+    example = "packaging/restart.rules.example"
+    with tarfile.open(bundle.with_suffix(".tar.gz")) as archive:
+        def contents(name):
+            return archive.extractfile(f"{bundle.name}/{name}").read()
+
+        files = json.loads(contents("release.json"))["files"]
+        assert not any(name.endswith(".rules") for name in archive.getnames())
+        for name in ("docs/service-restart.md", "docs/wifi-join-plan.md", "docs/operator-decision-api.md",
+                     helper, example):
+            member = archive.getmember(f"{bundle.name}/{name}")
+            assert member.isfile() and member.mode == 0o644
+            assert contents(name) == (repo / name).read_bytes()
+            assert hashlib.sha256(contents(name)).hexdigest() == files[name]
+        assert b"](service-restart.md)" in contents("docs/installation.md")
+        for name in files:
+            if name.startswith(("docs/", "packaging/")) and name.endswith(".md"):
+                for link in re.findall(r"\]\(([^)#]+)(?:#[^)]*)?\)", contents(name).decode()):
+                    if "://" not in link:
+                        target = posixpath.normpath(posixpath.join(posixpath.dirname(name), link))
+                        assert target in files and archive.getmember(f"{bundle.name}/{target}").isfile()
+            if name.startswith("bin/") or name.endswith(".service"):
+                assert b"check_restart_policy" not in contents(name)
+                assert b"restart.rules" not in contents(name)
+
+    def inspect():
+        return build_identity.load_build_identity(bundle / "release.json", process="inspection", inspect_only=True)
+
+    assert inspect().status == build_identity.INSPECTED
+    (bundle / example).write_text("tampered")
+    assert "release_files_do_not_match_manifest" in inspect().reasons
 
 
 def test_content_addressed_tar_is_reproducible_and_dirty_identity_honest(tmp_path, monkeypatch):
@@ -156,5 +203,15 @@ def test_service_templates_have_no_privilege_or_hidden_install_hooks():
         assert "ExecStart=@RELEASE_ROOT@/bin/localplane-" in text
         assert "NoNewPrivileges=yes" in text and "ProtectSystem=strict" in text
         assert "RuntimeDirectoryMode=0700" in text
+        assert "RuntimeDirectory=@RUNTIME_NAME@" in text
+        assert "UMask=0077" in text
+        lines = text.splitlines()
+        assert [line for line in lines if line.startswith("ReadWritePaths=")] == [
+            "ReadWritePaths=@STATE_ROOT@ @RUNTIME_ROOT@"
+        ]
+        assert [line for line in lines if "SQLITE_TMPDIR" in line] == (
+            ["Environment=SQLITE_TMPDIR=@RUNTIME_ROOT@"]
+            if filename == "localplane-backend.service" else []
+        )
         assert "Restart=no" in text
         assert all(term not in text for term in ("ExecStartPre", "sudo", "SupplementaryGroups", "docker.sock", "polkit"))

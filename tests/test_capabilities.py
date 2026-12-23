@@ -15,12 +15,18 @@ from localplane.protocol.capabilities import (
     CAPABILITY_DOCKER_CONTAINERS_OBSERVE,
     CAPABILITY_HOST_OBSERVE,
     CAPABILITY_STORAGE_OBSERVE,
+    CAPABILITY_SYSTEM_CLOCK,
+    CAPABILITY_SYSTEM_KERNEL,
+    CAPABILITY_SYSTEM_PACKAGES,
     CAPABILITY_NETWORK_INTERFACE_MTU_GUARD,
+    CAPABILITY_NETWORK_PROFILE,
     CAPABILITY_NETWORK_INTERFACE_SET_MTU,
     CAPABILITY_NETWORK_OBSERVE,
     CAPABILITY_NETWORK_PROVIDERS_OBSERVE,
     CAPABILITY_NETWORK_ROUTE_OBSERVE,
     CAPABILITY_NETWORK_CONNECTIVITY_OBSERVE,
+    CAPABILITY_NETWORK_RADIO_OBSERVE,
+    CAPABILITY_NETWORK_NEIGHBOURS,
     CAPABILITY_SYSTEMD_SERVICE_LIFECYCLE,
     CAPABILITY_SYSTEMD_SERVICE_LIFECYCLE_CONTEXT_OBSERVE,
     CAPABILITY_SYSTEMD_UNITS_OBSERVE,
@@ -39,13 +45,19 @@ def test_only_capabilities_this_agent_implements_are_declared():
     """No fictional future catalogue: the vocabulary is what the code supports today."""
     assert set(CAPABILITIES) == {
         CAPABILITY_STORAGE_OBSERVE,
+        CAPABILITY_SYSTEM_CLOCK,
+        CAPABILITY_SYSTEM_KERNEL,
+        CAPABILITY_SYSTEM_PACKAGES,
         CAPABILITY_HOST_OBSERVE,
         CAPABILITY_NETWORK_OBSERVE,
         CAPABILITY_NETWORK_PROVIDERS_OBSERVE,
         CAPABILITY_NETWORK_ROUTE_OBSERVE,
         CAPABILITY_NETWORK_CONNECTIVITY_OBSERVE,
+        CAPABILITY_NETWORK_RADIO_OBSERVE,
+        CAPABILITY_NETWORK_NEIGHBOURS,
         CAPABILITY_NETWORK_INTERFACE_SET_MTU,
         CAPABILITY_NETWORK_INTERFACE_MTU_GUARD,
+        CAPABILITY_NETWORK_PROFILE,
         CAPABILITY_DOCKER_CONTAINERS_OBSERVE,
         CAPABILITY_DOCKER_CONTAINER_LIFECYCLE,
         CAPABILITY_SYSTEMD_UNITS_OBSERVE,
@@ -55,8 +67,8 @@ def test_only_capabilities_this_agent_implements_are_declared():
     }
 
 
-def test_only_the_four_declared_capabilities_describe_mutating_mechanisms():
-    """Four, and all are named. Every other capability is still a read.
+def test_only_the_declared_capabilities_describe_mutating_mechanisms():
+    """Five, including the opted-in Ethernet profile mechanism. Every other capability is a read.
 
     Asserted as an equality rather than as a count, because a count is the assertion that
     fails to notice a swap. The three are not the same kind of write and the vocabulary
@@ -71,6 +83,7 @@ def test_only_the_four_declared_capabilities_describe_mutating_mechanisms():
     assert mutating == {
         CAPABILITY_NETWORK_INTERFACE_SET_MTU,
         CAPABILITY_NETWORK_INTERFACE_MTU_GUARD,
+        CAPABILITY_NETWORK_PROFILE,
         CAPABILITY_DOCKER_CONTAINER_LIFECYCLE,
         CAPABILITY_SYSTEMD_SERVICE_LIFECYCLE,
     }
