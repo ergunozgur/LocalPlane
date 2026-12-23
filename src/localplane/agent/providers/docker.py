@@ -628,6 +628,9 @@ class DockerRuntimeOwnerSession:
             raise self._snapshot_shape("container_inspect_not_object")
         return payload
 
+    def _peer_visible_pid(self, pidfd: int) -> int:
+        return _pidfd_visible_pid(pidfd, validate_handle=False)
+
     def _read_peer(self, connected: socket.socket) -> DockerPeerProcess:
         """Pin the AF_UNIX listener creator recorded on the connected client socket.
 
@@ -677,7 +680,7 @@ class DockerRuntimeOwnerSession:
                 ) from exc
             validated_pidfd = True
             try:
-                pidfd_pid = _pidfd_visible_pid(pidfd, validate_handle=False)
+                pidfd_pid = self._peer_visible_pid(pidfd)
             except (OSError, ValueError) as exc:
                 raise DockerRuntimeOwnerFailure(
                     "management_path.runtime_owner.pid_namespace_mismatch",
@@ -726,6 +729,9 @@ class DockerRuntimeOwnerSession:
                 {"error": str(exc)},
             ) from exc
 
+    def _response_limit(self) -> int:
+        return MAX_RESPONSE_BYTES
+
     def _get_bytes(self, path: str, query: dict[str, str] | None) -> bytes:
         connection = self._connection
         original_socket = self._socket
@@ -751,7 +757,7 @@ class DockerRuntimeOwnerSession:
                 },
             )
             response = connection.getresponse()
-            body = response.read(MAX_RESPONSE_BYTES + 1)
+            body = response.read(self._response_limit() + 1)
         except _RuntimeOwnerReconnect as exc:
             raise self._reconnected(str(exc)) from exc
         except (
@@ -831,6 +837,45 @@ class DockerRuntimeOwnerSession:
         )
 
 
+class WorkloadSession(DockerRuntimeOwnerSession):
+    """Selected inspect only. Never supplies runtime-owner or protection evidence."""
+
+    def __init__(self, attestation, budget, *, timeout_s: float):
+        super().__init__(attestation, timeout_s=timeout_s)
+        self.budget = budget
+
+    def _peer_visible_pid(self, pidfd: int) -> int:
+        # _read_peer has already required this exact readlink result.
+        self.budget.consume(len("anon_inode:[pidfd]"))
+        raw = self.budget.read(f"/proc/self/fdinfo/{pidfd}")
+        return _parse_pidfd_pid(raw.decode("ascii").splitlines())
+
+    def _response_limit(self) -> int:
+        return min(super()._response_limit(), self.budget.remaining)
+
+    def _get_bytes(self, path, query):
+        body = super()._get_bytes(path, query)
+        self.budget.consume(len(body))
+        return body
+
+    def inspect_selected(self, container_id: str) -> dict:
+        if not _FULL_CONTAINER_ID.fullmatch(container_id):
+            raise InvalidContainerId()
+        return self._get_json(_container_path(container_id, "/json"), versioned=True)
+
+
+def _inventory_path(path: str) -> bool:
+    return path == CONTAINERS_PATH or (path.startswith("/containers/") and path.endswith("/json"))
+
+
+def _inventory_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    # json.loads normally keeps only the last Id. Invalidate that row, not its peers.
+    row = dict(pairs)
+    if "Id" in row and len(row) != len(pairs):
+        return {}
+    return row
+
+
 def _container_path(container_id: str, suffix: str) -> str:
     """``/containers/<id><suffix>`` — the only place a value reaches a Docker URL.
 
@@ -885,6 +930,17 @@ class DockerProvider:
         ignores the ordinary Docker provider socket setting, which is operational access
         rather than runtime-owner authority.
         """
+        self._validate_attestation(attestation)
+        return DockerRuntimeOwnerSession(attestation, timeout_s=self._timeout_s)
+
+    def open_workload_snapshot(self, attestation: DockerDirectEngineAttestation, budget) -> WorkloadSession:
+        self._validate_attestation(attestation)
+        if str(self.socket_path) != attestation.engine_endpoint:
+            raise ValueError("ordinary and attested sockets differ")
+        return WorkloadSession(attestation, budget, timeout_s=self._timeout_s)
+
+    @staticmethod
+    def _validate_attestation(attestation: DockerDirectEngineAttestation) -> None:
         if (
             not isinstance(attestation, DockerDirectEngineAttestation)
             or attestation.contract != DOCKER_DIRECT_UNIX_CONTRACT
@@ -898,7 +954,6 @@ class DockerProvider:
                 "management_path.runtime_owner.attestation_untrusted",
                 "docker_direct_attestation_type_invalid",
             )
-        return DockerRuntimeOwnerSession(attestation, timeout_s=self._timeout_s)
 
     # --------------------------------------------------------------------- ownership
 
@@ -981,55 +1036,65 @@ class DockerProvider:
             version = self._version()
             listed = self._get(CONTAINERS_PATH, {"all": "1"})
         except DockerFailure as failure:
-            return failed("failed", failure.reason, failure.detail)
+            # A daemon error body can contain arbitrary text, not inventory evidence.
+            detail = {"http_status": failure.http_status} if failure.http_status else {}
+            return failed("failed", failure.reason, detail)
         if not isinstance(listed, list):
             return failed("failed", "unexpected_shape", {"received": type(listed).__name__})
 
-        ids = [
-            entry["Id"]
-            for entry in listed
-            if isinstance(entry, dict) and isinstance(entry.get("Id"), str) and entry["Id"]
-        ]
         issues: list[dict[str, Any]] = []
-        omitted = ids[MAX_CONTAINERS:]
-        if omitted:
+
+        def issue(code: str, message: str, **detail: Any) -> None:
             issues.append(
                 {
                     "source": SOURCE_DOCKER_CONTAINERS,
-                    "code": "container_limit_reached",
-                    "message": (
-                        f"this host reports {len(ids)} containers and this observation "
-                        f"inspects at most {MAX_CONTAINERS}"
-                    ),
-                    "detail": {"omitted": len(omitted), "limit": MAX_CONTAINERS},
+                    "code": code,
+                    "message": message,
+                    "detail": detail,
                 }
             )
 
+        if len(listed) > MAX_CONTAINERS:
+            issue(
+                "container_limit_reached",
+                f"this host reports {len(listed)} containers and this observation "
+                f"inspects at most {MAX_CONTAINERS}",
+                omitted=len(listed) - MAX_CONTAINERS,
+                limit=MAX_CONTAINERS,
+            )
+
+        # Bound work before filtering. Keep the more specific request when a short
+        # id also prefixes another row; the short request could resolve ambiguously.
+        window = listed[:MAX_CONTAINERS]
+        ids: dict[str, int] = {}
+        for index, entry in enumerate(window):
+            key = entry.get("Id") if isinstance(entry, dict) else None
+            if isinstance(key, str) and _CONTAINER_ID.fullmatch(key):
+                ids.setdefault(key, index)
+        if rejected := len(window) - len(ids):
+            issue("invalid_container_list", "invalid or duplicate container rows", count=rejected)
+
         observations: list[ContainerObservation] = []
-        for container_id in ids[:MAX_CONTAINERS]:
+        for container_id, index in ids.items():
+            if len(container_id) < 64 and any(
+                other != container_id and other.startswith(container_id) for other in ids
+            ):
+                issue("ambiguous_container_id", "another listed id has this prefix", index=index)
+                continue
             try:
                 inspected = self._get(_container_path(container_id, "/json"))
-            except (DockerFailure, InvalidContainerId) as exc:
-                issues.append(
-                    {
-                        "source": SOURCE_DOCKER_CONTAINERS,
-                        "code": getattr(exc, "reason", "invalid_container_id"),
-                        "message": str(exc),
-                        "detail": {"container_id": container_id},
-                    }
-                )
-                continue
-            if not isinstance(inspected, dict):
-                issues.append(
-                    {
-                        "source": SOURCE_DOCKER_CONTAINERS,
-                        "code": "unexpected_shape",
-                        "message": "the daemon's inspect answer was not an object",
-                        "detail": {"container_id": container_id},
-                    }
-                )
-                continue
-            observations.append(_container_observation(inspected))
+                if not isinstance(inspected, dict):
+                    raise DockerFailure(ProviderStatus.ERROR, "unexpected_shape")
+                actual = inspected.get("Id")
+                if actual != container_id and not (
+                    isinstance(actual, str)
+                    and _FULL_CONTAINER_ID.fullmatch(actual)
+                    and actual.startswith(container_id)
+                ):
+                    raise DockerFailure(ProviderStatus.ERROR, "container_id_mismatch")
+                observations.append(_container_observation(inspected))
+            except DockerFailure as exc:
+                issue(exc.reason, "inspect did not return a usable container", index=index)
 
         return ContainerBatch(
             # `partial` is the honest word for a sweep that saw the estate and could not
@@ -1044,7 +1109,7 @@ class DockerProvider:
             detail={
                 "socket": str(self._socket_path),
                 "endpoints": [VERSION_PATH, CONTAINERS_PATH, "/containers/{id}/json"],
-                "listed": len(ids),
+                "listed": len(listed),
                 "inspected": len(observations),
                 "omitted": list(_OMITTED_CONTAINERS),
             },
@@ -1239,10 +1304,14 @@ class DockerProvider:
         query: dict[str, str] | None = None,
         timeout_s: float | None = None,
     ) -> Any:
-        raw, _ = self._read_bytes(path, query, MAX_RESPONSE_BYTES, timeout_s=timeout_s)
         try:
+            raw, truncated = self._read_bytes(path, query, MAX_RESPONSE_BYTES, timeout_s=timeout_s)
+            if _inventory_path(path):
+                if truncated:
+                    raise DockerFailure(ProviderStatus.ERROR, "response_too_large")
+                return json.loads(raw.decode("utf-8"), object_pairs_hook=_inventory_object)
             return json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        except (ValueError, RecursionError) as exc:
             raise DockerFailure(
                 ProviderStatus.ERROR, "unparseable_response", {"path": path, "error": str(exc)}
             ) from exc
@@ -1300,6 +1369,9 @@ class DockerProvider:
             response = connection.getresponse()
             body = response.read(limit + 1)
             status_code = response.status
+            # A bounded read can return a parseable prefix at premature EOF.
+            if verb == "GET" and _inventory_path(path) and len(body) <= limit and response.length:
+                raise DockerFailure(ProviderStatus.ERROR, "incomplete_response")
         except PermissionError as exc:
             raise DockerFailure(
                 ProviderStatus.UNAVAILABLE, "permission_denied", {"error": str(exc)},
@@ -1463,6 +1535,9 @@ def _networks(networks: Any) -> list[dict[str, Any]]:
     for name, entry in sorted(networks.items()):
         if not isinstance(entry, dict):
             continue
+        aliases = entry.get("Aliases")
+        if aliases is not None and not isinstance(aliases, list):
+            raise DockerFailure(ProviderStatus.ERROR, "unexpected_shape")
         attached.append(
             {
                 "name": name,
@@ -1471,7 +1546,7 @@ def _networks(networks: Any) -> list[dict[str, Any]]:
                 "ipv6_address": _text(entry.get("GlobalIPv6Address")),
                 "gateway": _text(entry.get("Gateway")),
                 "mac_address": _text(entry.get("MacAddress")),
-                "aliases": [a for a in (entry.get("Aliases") or []) if isinstance(a, str)],
+                "aliases": [a for a in (aliases or []) if isinstance(a, str)],
             }
         )
     return attached
@@ -1575,17 +1650,20 @@ def _stats(container_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     if cpu_percent is None:
         gaps.append("cpu_percent")
 
-    usage = _int(memory.get("usage"))
-    limit = _int(memory.get("limit"))
+    def unsigned(value: Any) -> int | None:
+        return value if type(value) is int and 0 <= value < 2**64 else None
+
+    usage = unsigned(memory.get("usage"))
+    limit = unsigned(memory.get("limit"))
     # Docker's own `docker stats` subtracts the page cache from the reported usage, because
     # the raw number counts reclaimable cache and reads as a container using far more than
     # it needs. cgroup v2 names it `inactive_file`; v1 named it `cache`.
     detail = _obj(memory, "stats")
-    cache = _int(detail.get("inactive_file"))
-    if cache is None:
-        cache = _int(detail.get("cache"))
-    working_set = usage - cache if usage is not None and cache is not None else usage
-    if usage is None:
+    key = next((name for name in ("total_inactive_file", "inactive_file", "cache")
+                if name in detail), None)
+    cache = unsigned(detail.get(key))
+    working_set = usage - cache if usage is not None and cache is not None and cache <= usage else None
+    if working_set is None:
         gaps.append("memory_usage")
 
     rx, tx = _network_totals(payload.get("networks"))
@@ -1601,6 +1679,7 @@ def _stats(container_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         "cpu_percent": cpu_percent,
         "online_cpus": _int(cpu.get("online_cpus")),
         "memory_usage_bytes": working_set,
+        "memory_cache_field": key if working_set is not None else None,
         "memory_usage_raw_bytes": usage,
         "memory_limit_bytes": limit,
         "memory_percent": (
@@ -1890,20 +1969,24 @@ def _pidfd_visible_pid(pidfd: int, *, validate_handle: bool = True) -> int:
     """Read the one kernel fdinfo record needed to compare peer credentials."""
     if validate_handle:
         _validate_pidfd_handle(pidfd)
-    found: int | None = None
     with open(f"/proc/self/fdinfo/{pidfd}", encoding="utf-8") as stream:
-        for line in stream:
-            name, separator, value = line.partition(":")
-            if separator and name == "Pid":
-                if found is not None:
-                    raise ValueError("pidfd fdinfo contains duplicate Pid fields")
-                try:
-                    pid = int(value.strip())
-                except ValueError as exc:
-                    raise ValueError("pidfd Pid field is not an integer") from exc
-                if pid <= 0:
-                    raise ValueError("pidfd process is not visible in this PID namespace")
-                found = pid
+        return _parse_pidfd_pid(stream)
+
+
+def _parse_pidfd_pid(lines: Iterable[str]) -> int:
+    found: int | None = None
+    for line in lines:
+        name, separator, value = line.partition(":")
+        if separator and name == "Pid":
+            if found is not None:
+                raise ValueError("pidfd fdinfo contains duplicate Pid fields")
+            try:
+                pid = int(value.strip())
+            except ValueError as exc:
+                raise ValueError("pidfd Pid field is not an integer") from exc
+            if pid <= 0:
+                raise ValueError("pidfd process is not visible in this PID namespace")
+            found = pid
     if found is None:
         raise ValueError("pidfd Pid field is unavailable")
     return found

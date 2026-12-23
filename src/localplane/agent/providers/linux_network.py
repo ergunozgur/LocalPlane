@@ -116,7 +116,7 @@ class LinuxNetworkProvider:
     # ---------------------------------------------------------------- public interface
 
     def observe_interfaces(
-        self, names: Sequence[str] | None = None
+        self, names: Sequence[str] | None = None, *, generations: dict[str, str] | None = None
     ) -> InterfaceObservationBatch:
         started_at = _now()
         requested = _validate_names(names)
@@ -154,6 +154,7 @@ class LinuxNetworkProvider:
                 link_source_available=link_index is not None,
                 addr_source_available=addr_index is not None,
                 commands=commands,
+                generations=generations if requested is None else None,
             )
             for name in selected
         )
@@ -278,9 +279,14 @@ class LinuxNetworkProvider:
         link_source_available: bool,
         addr_source_available: bool,
         commands: list[dict[str, Any]],
+        *,
+        generations: dict[str, str] | None = None,
     ) -> ObservedInterface:
+        before = _generation(self._sysfs_net / name) if generations is not None else None
         values, errors = self._read_sysfs(name)
         topology = self._read_topology(name)
+        if generations is not None and before and before == _generation(self._sysfs_net / name):
+            generations[name] = before
         # Stamped per interface rather than per sweep: a sweep spans a window, and an
         # observation is entitled to say when *it* was read.
         observed_at = _now()
@@ -379,6 +385,15 @@ class LinuxNetworkProvider:
 
 
 # ------------------------------------------------------------------------------ helpers
+
+
+def _generation(path: Path) -> str | None:
+    """Same followed sysfs directory as kernel_identity; never part of inventory evidence."""
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    return f"{stat.st_dev}:{stat.st_ino}"
 
 
 def classify_kind(

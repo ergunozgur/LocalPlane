@@ -68,10 +68,16 @@ from localplane.protocol.capabilities import (
     CAPABILITY_DOCKER_CONTAINERS_OBSERVE,
     CAPABILITY_HOST_OBSERVE,
     CAPABILITY_STORAGE_OBSERVE,
+    CAPABILITY_SYSTEM_CLOCK,
+    CAPABILITY_SYSTEM_KERNEL,
+    CAPABILITY_SYSTEM_PACKAGES,
     CAPABILITY_NETWORK_INTERFACE_MTU_GUARD,
     CAPABILITY_NETWORK_INTERFACE_SET_MTU,
+    CAPABILITY_NETWORK_PROFILE,
     CAPABILITY_NETWORK_OBSERVE,
     CAPABILITY_NETWORK_CONNECTIVITY_OBSERVE,
+    CAPABILITY_NETWORK_RADIO_OBSERVE,
+    CAPABILITY_NETWORK_NEIGHBOURS,
     CAPABILITY_NETWORK_PROVIDERS_OBSERVE,
     CAPABILITY_NETWORK_ROUTE_OBSERVE,
     CAPABILITY_SYSTEMD_UNITS_OBSERVE,
@@ -140,17 +146,52 @@ def discover_capabilities(
     runtime_attestation = runtime_attestation_reader or DockerDirectAttestationReader()
     return (
         _probe_storage(),
+        _probe_system(CAPABILITY_SYSTEM_CLOCK),
+        _probe_system(CAPABILITY_SYSTEM_KERNEL),
+        _probe_system(CAPABILITY_SYSTEM_PACKAGES),
         _probe_journal(),
-        _probe_connectivity(),
+        _probe_connectivity(CAPABILITY_NETWORK_CONNECTIVITY_OBSERVE),
+        _probe_connectivity(CAPABILITY_NETWORK_RADIO_OBSERVE),
+        _probe_connectivity(CAPABILITY_NETWORK_NEIGHBOURS),
         _probe_host_observe(Path(root)),
         _probe_network_observe(Path(sysfs_net), runner),
         _probe_network_providers_observe(runner, docker_socket),
         _probe_network_route_observe(route_query),
+        _probe_profile(os.environ.get("LOCALPLANE_PROFILE_INTERFACE")),
         write,
         _probe_network_interface_mtu_guard(write),
         *_probe_docker(docker_socket, docker_provider),
         _probe_systemd(systemd),
         *_probe_systemd_lifecycle(systemd, socket_diag, runtime_attestation),
+    )
+
+
+def _probe_profile(interface: str | None) -> DiscoveredCapability:
+    definition = CAPABILITIES[CAPABILITY_NETWORK_PROFILE]
+    if not interface:
+        return _capability(definition, CapabilityStatus.UNAVAILABLE, "profile_not_enabled")
+    try:
+        from localplane.agent.providers.profile_nm import discover
+        detail = discover(interface)
+    except Exception:
+        return _capability(definition, CapabilityStatus.UNAVAILABLE, "profile_mechanism_or_permission_unavailable")
+    return _capability(definition, CapabilityStatus.AVAILABLE, detail=detail)
+
+
+def _probe_system(name: str) -> DiscoveredCapability:
+    # Missing bus services, files or optional codecs are evidence gaps, not
+    # permission to probe those sources at startup or on a handshake.
+    supported = sys.platform == "linux" and all(
+        hasattr(os, attr) for attr in (
+            "fork", "pipe2", "setsid", "killpg", "O_CLOEXEC", "O_NOFOLLOW",
+            "O_NONBLOCK", "O_DIRECTORY", "waitpid", "closerange", "set_blocking",
+        )
+    )
+    return _capability(
+        CAPABILITIES[name],
+        CapabilityStatus.DEGRADED if supported else CapabilityStatus.UNAVAILABLE,
+        reason="on_demand_access_unverified" if supported else "mechanism_unsupported",
+        detail={"scope": "agent view", "retention": "request memory only"},
     )
 
 
@@ -166,10 +207,10 @@ def _probe_storage() -> DiscoveredCapability:
     )
 
 
-def _probe_connectivity() -> DiscoveredCapability:
+def _probe_connectivity(capability: str) -> DiscoveredCapability:
     supported = sys.platform == "linux"
     return _capability(
-        CAPABILITIES[CAPABILITY_NETWORK_CONNECTIVITY_OBSERVE],
+        CAPABILITIES[capability],
         CapabilityStatus.DEGRADED if supported else CapabilityStatus.UNAVAILABLE,
         reason="on_demand_access_unverified" if supported else "mechanism_unsupported",
         detail={"scope": "agent network namespace", "provider_access": "verified independently on explicit observation"},

@@ -51,6 +51,7 @@ from typing import Any, Mapping
 
 from localplane.backend.domain.guard import GuardPlan
 from localplane.backend.domain.intent import ValueType
+from localplane.backend.domain.profile import PlannedProfile
 from localplane.backend.domain.protection import ProtectionAssessment
 from localplane.backend.domain.self_impact import BackendSelfImpactAssessment
 from localplane.backend.domain.systemd_lifecycle import (
@@ -172,20 +173,19 @@ own — the object's write lock stays held until somebody looks."""
 
 
 class OperationType(StrEnum):
-    """The closed vocabulary of typed operations. Membership is the whole allowlist.
+    """The closed vocabulary of typed operations recognized in Run records.
 
     An operation is a *name with a meaning LocalPlane implements*, never a command, an
     argv, a provider method or a field path supplied by a caller. There is deliberately no
-    escape hatch: no ``custom``, no ``other``, no free-text variant. A request naming
-    anything not in this enum is refused before it reaches a planner, and the API's request
-    model is typed to the same set so the refusal happens at the edge as well.
+    escape hatch: no ``custom``, no ``other``, no free-text variant. The API request
+    model and production registry allow only a subset of these names.
 
-    Seven members, of two kinds. The first reconciles a retained value; the six container
-    and service entries are *actions* — see :class:`PlannedAction` for why that distinction
-    is carried through the whole model rather than dressed up as a field change.
+    The device-bound console plans and executes the profile operation separately;
+    it is not available through generic Run creation or apply.
     """
 
     NETWORK_INTERFACE_RECONCILE_MTU = "network.interface.reconcile_mtu"
+    NETWORK_PROFILE_IPV4_STATIC = "network.profile.ipv4_static"
     DOCKER_CONTAINER_START = "docker.container.start"
     DOCKER_CONTAINER_STOP = "docker.container.stop"
     DOCKER_CONTAINER_RESTART = "docker.container.restart"
@@ -235,6 +235,9 @@ class ExecutionAvailability(StrEnum):
 
 class ExecutionEligibility(StrEnum):
     """Whether this particular plan would be allowed to execute, and by which path."""
+
+    PROFILE_CHECKPOINT = "profile_checkpoint"
+    """Only under a timed device lease. Not an unattended Connection Guard inverse."""
 
     ELIGIBLE = "eligible"
     """The ordinary apply path is open: nothing about this plan is holding it back."""
@@ -364,10 +367,10 @@ class PlannedAction:
         return self.expected_state
 
 
-#: What a plan says would happen. Two shapes, discriminated where they are stored and where
+#: What a plan says would happen. Discriminated where changes are stored and where
 #: they are rendered, and never merged: a reader that had to inspect which fields were null
 #: to find out what kind of change it was looking at is a reader that will get it wrong.
-PlannedChange = PlannedFieldChange | PlannedAction
+PlannedChange = PlannedFieldChange | PlannedAction | PlannedProfile
 
 
 @dataclass(frozen=True)
@@ -768,6 +771,8 @@ def _canonical_change(change: PlannedChange) -> dict[str, Any]:
     hashing it would make every restart plan stale the moment anything restarted the
     container — including the operator, by applying the plan.
     """
+    if isinstance(change, PlannedProfile):
+        return {"kind": "profile", **change.model_dump(mode="json")}
     if isinstance(change, PlannedAction):
         return {
             "kind": "action",

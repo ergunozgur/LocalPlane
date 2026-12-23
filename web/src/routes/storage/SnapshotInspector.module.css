@@ -1,0 +1,30 @@
+.panel { margin-bottom: 16px; overflow-wrap: anywhere; }
+.fields { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; font-size: 12px; }
+.fields summary { cursor: pointer; color: var(--accent); }
+.fields dl { margin: 0; }
+.targets {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: 8px;
+}
+.targets select, .fields textarea {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  padding: 6px 8px;
+  font-family: var(--mono);
+  background: var(--inset);
+  border: 1px solid var(--rule);
+  border-radius: var(--r-sm);
+}
+.fields textarea { resize: vertical; }
+.list { max-height: 18rem; overflow: auto; }
+.list table, .entries { table-layout: fixed; }
+.list caption { text-align: left; padding: 4px 12px; }
+.list th:first-child { width: 52%; }
+.list label { display: flex; align-items: start; gap: 6px; cursor: pointer; }
+.list input { flex: none; accent-color: var(--accent); }
+.selected { background: var(--accent-soft); }
+@media (max-width: 640px) {
+  .list table { min-width: 540px; }
+}

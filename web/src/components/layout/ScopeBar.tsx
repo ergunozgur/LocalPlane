@@ -24,7 +24,7 @@
  * shared; the role is not.
  *
  * Sub-navigation tabs appear only where a real surface exists. Deployments,
- * Templates, Kernel, Packages, Users, Logs and Time have no backend contract here, and a tab
+ * Templates, Users and general Logs have no backend contract here, and a tab
  * that leads nowhere is worse than an absent one.
  */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
@@ -40,7 +40,7 @@ export interface ScopeTab {
   end?: boolean;
   /** Optional explicit active state. Ordinary callers should leave this unset so NavLink
    *  matches by pathname; the only caller that needs it is the System list, where the same
-   *  pathname carries two mutually-exclusive section filters. */
+   *  pathname carries mutually exclusive views and unit filters. */
   current?: boolean;
 }
 
@@ -54,11 +54,14 @@ export interface Crumb {
 export function ScopeBar({
   crumbs,
   tabs,
+  stackTabs,
   observedAt,
   children,
 }: {
   crumbs: readonly Crumb[];
   tabs?: readonly ScopeTab[];
+  /** Give a long section strip its own row on narrow screens. */
+  stackTabs?: boolean;
   /** When the data on this page was read. Omitted rather than guessed. */
   observedAt?: Date | null | undefined;
   children?: ReactNode;
@@ -90,7 +93,7 @@ export function ScopeBar({
   };
 
   return (
-    <div className={styles.bar}>
+    <div className={stackTabs ? `${styles.bar} ${styles.stack}` : styles.bar}>
       <nav className={styles.crumbs} aria-label="Breadcrumb">
         {crumbs.map((crumb, index) => {
           const last = index === crumbs.length - 1;

@@ -32,7 +32,6 @@ import {
   automaticRestartCount,
   executionOutcome,
   formatSystemdDuration,
-  systemdTime,
   unitNote,
 } from '@/domain/systemd';
 import {
@@ -42,7 +41,11 @@ import {
   unitFileState,
   unitLoadState,
 } from '@/domain/vocabulary';
-import { formatSystemdTimestamp, formatTimestamp } from '@/domain/format';
+import { formatTimestamp } from '@/domain/format';
+import { ServiceTimeline } from './ServiceTimeline';
+import { timestampText } from './serviceTiming';
+import { TimerDetail } from './TimerDetail';
+import { targetPath, timerTargets, type TimerMatch } from './timerTarget';
 import styles from './UnitDetail.module.css';
 
 export function UnitDetail(): JSX.Element {
@@ -74,7 +77,20 @@ function UnitDetailContent({ objectId }: { objectId: string }): JSX.Element {
       {(data, meta) => {
         if (data.object_id !== objectId) return <p role="alert">Unit detail does not match the requested target. No service action can be planned.</p>;
         const intent = serviceIntent(params, objectId, data, meta.refreshing);
+        const inventory = list.status === 'success' ? list.data : null;
+        const fromTimer = params.get('fromTimer');
+        const origin = fromTimer && inventory?.units.find(row => row.object_id === fromTimer && row.unit_type === 'timer');
+        const match: TimerMatch = data.unit_type !== 'timer' || !inventory || meta.refreshing ||
+          (list.status === 'success' && list.refreshing)
+          ? { gap: list.status === 'failed' ? 'Inventory unavailable' : 'Reading unit inventory' }
+          : timerTargets(inventory)(data);
         const tabs: ObjectTab[] = [
+          {
+            id: 'timer',
+            label: 'Timer',
+            hidden: data.unit_type !== 'timer',
+            render: () => <TimerDetail unit={data} sweep={inventory?.last_sweep ?? null} match={match} />,
+          },
           {
             id: 'overview',
             label: 'Overview',
@@ -101,7 +117,7 @@ function UnitDetailContent({ objectId }: { objectId: string }): JSX.Element {
                           <Value value={data.transient === null ? null : data.transient ? 'yes' : 'no'} mono />
                         </KeyValue>
                         <KeyValue label="Invocation id">
-                          <Value value={data.invocation_id} mono reason="the unit has no current execution instance" />
+                          <Value value={data.invocation_id} mono reason="no invocation ID reported" />
                         </KeyValue>
                         <KeyValue label="Fragment path"><Value value={data.fragment_path} mono /></KeyValue>
                         <KeyValue label="Current job">
@@ -137,6 +153,17 @@ function UnitDetailContent({ objectId }: { objectId: string }): JSX.Element {
             ),
           },
           {
+            id: 'timeline',
+            label: 'Timeline',
+            hidden: data.unit_type !== 'service',
+            render: () => (
+              <ObjectColumns
+                main={<ServiceTimeline unit={data} list={list} refreshing={meta.refreshing} />}
+                side={<ObservationPlate data={data} />}
+              />
+            ),
+          },
+          {
             id: 'journal',
             label: 'Journal',
             hidden: data.unit_type !== 'service' || !data.service,
@@ -167,7 +194,8 @@ function UnitDetailContent({ objectId }: { objectId: string }): JSX.Element {
                           placeholder="Filter both directions by kind or unit…"
                         />
                       </label>
-                      <RelationshipTable relationships={data.relationships} filter={relationFilter} />
+                      <RelationshipTable relationships={data.relationships} filter={relationFilter}
+                        timerPath={data.unit_type !== 'timer' ? undefined : match.target ? targetPath(data, match.target) : null} />
                       <p className={styles.agentNote}>Stored observations, not an action effect graph or proof of safety.</p>
                     </PlateBody>
                   </Plate>
@@ -226,48 +254,6 @@ function UnitDetailContent({ objectId }: { objectId: string }): JSX.Element {
                             </ul>
                           </div>
                         ) : null}
-                      </PlateBody>
-                    </Plate>
-                  ) : null
-                }
-              />
-            ),
-          },
-          {
-            id: 'timer',
-            label: 'Timer',
-            hidden: !data.timer,
-            render: () => (
-              <ObjectColumns
-                main={
-                  data.timer ? (
-                    <Plate>
-                      <PlateHead title="Timer" level={3} meta="when this timer last fired, and when it fires next" />
-                      <PlateBody>
-                        <KeyValueList columns="auto">
-                          <KeyValue label="Triggers"><Value value={data.timer.unit} mono /></KeyValue>
-                          <KeyValue label="Last trigger">
-                            <Value
-                              value={formatTimestamp(systemdTime(data.timer.last_trigger_usec))}
-                              reason="this timer has not fired"
-                            />
-                          </KeyValue>
-                          <KeyValue label="Next elapse">
-                            <Value
-                              value={formatTimestamp(systemdTime(data.timer.next_elapse_usec_realtime))}
-                              reason="no wall-clock elapse is scheduled"
-                            />
-                          </KeyValue>
-                          <KeyValue label="Persistent">
-                            <Value
-                              value={
-                                data.timer.persistent === null ? null : data.timer.persistent ? 'yes' : 'no'
-                              }
-                              mono
-                            />
-                          </KeyValue>
-                          <KeyValue label="Result"><Value value={data.timer.result} mono /></KeyValue>
-                        </KeyValueList>
                       </PlateBody>
                     </Plate>
                   ) : null
@@ -348,8 +334,10 @@ function UnitDetailContent({ objectId }: { objectId: string }): JSX.Element {
                         {Object.entries(data.timestamps).map(([key, value]) => (
                           <KeyValue key={key} label={<span className="mono">{key}</span>}>
                             <Value
-                              value={formatSystemdTimestamp(value)}
-                              reason="the manager reports zero, meaning this has never happened"
+                              value={timestampText(value, key.endsWith('_monotonic'))}
+                              reason={value === 0
+                                ? 'Zero timestamp: this event may have never happened'
+                                : 'No usable timestamp recorded'}
                             />
                           </KeyValue>
                         ))}
@@ -379,6 +367,7 @@ function UnitDetailContent({ objectId }: { objectId: string }): JSX.Element {
               kind={data.unit_type}
               mark={healthOf(data.health?.state)}
               observedAt={meta.fetchedAt}
+              actions={origin && <Link to={`/system/${encodeURIComponent(origin.object_id)}?tab=timer`}>Back to timer</Link>}
               tone={data.agent_process_containment ? 'attention' : undefined}
               headline={[data.description, unitNote(data)].filter(Boolean).join(' · ') || undefined}
               path={[
@@ -405,6 +394,9 @@ function UnitDetailContent({ objectId }: { objectId: string }): JSX.Element {
 
 /** Service execution evidence is context, not a replacement for state, health, or freshness. */
 function ServiceDiagnosis({ service }: { service: import('@/api/types').SystemdServiceFacts }): JSX.Element {
+  const [params] = useSearchParams();
+  const timeline = new URLSearchParams(params);
+  timeline.set('tab', 'timeline');
   const outcome = executionOutcome(service);
   const restarts = automaticRestartCount(service.n_restarts);
   return (
@@ -422,6 +414,7 @@ function ServiceDiagnosis({ service }: { service: import('@/api/types').SystemdS
           Active state, health, and observation freshness remain separate above and alongside this evidence.
           Restart count is the manager&apos;s reported counter, not a rate or time-window history.
         </p>
+        <Link to={`?${timeline}`}>Trace execution timeline</Link>
       </PlateBody>
     </Plate>
   );
@@ -466,7 +459,8 @@ function ObservationPlate({ data }: { data: import('@/api/types').SystemdUnit })
           <>
           <KeyValueList>
             <KeyValue label="Freshness">
-              <StatusPill semantic={freshnessOf(data.observation.freshness)} size="sm" />
+              <StatusPill semantic={freshnessOf(data.observation.freshness === 'never_observed'
+                ? null : data.observation.freshness)} size="sm" />
             </KeyValue>
             <KeyValue label="Provider" hint={data.observation.provider_version}>
               <Value value={data.observation.provider} mono />
@@ -474,7 +468,7 @@ function ObservationPlate({ data }: { data: import('@/api/types').SystemdUnit })
             <KeyValue label="Method"><Value value={data.observation.method} mono /></KeyValue>
             <KeyValue label="Fidelity"><Value value={data.observation.fidelity} mono /></KeyValue>
             <KeyValue label="Observed at">
-              <Value value={formatTimestamp(data.observation.observed_at)} />
+              <Value value={data.observation.freshness === 'never_observed' ? null : formatTimestamp(data.observation.observed_at)} />
             </KeyValue>
             <KeyValue label="In latest sweep">
               <Value
@@ -489,7 +483,7 @@ function ObservationPlate({ data }: { data: import('@/api/types').SystemdUnit })
           <Gaps items={data.observation.gaps} label="Observation gaps" />
           </>
         ) : (
-          <Empty title="Never observed" explanation="Nothing has read this unit." />
+          <Empty title="Observation unavailable" explanation="The source and freshness of this unit record are unknown." />
         )}
       </PlateBody>
     </Plate>
@@ -553,9 +547,11 @@ function IncomingReferences({ context, filter }: {
 function RelationshipTable({
   relationships,
   filter,
+  timerPath,
 }: {
   relationships: import('@/api/types').SystemdRelationship[];
   filter: string;
+  timerPath: string | null | undefined;
 }): JSX.Element {
   const needle = filter.trim().toLowerCase();
   const rows = useMemo(
@@ -600,14 +596,18 @@ function RelationshipTable({
           {
             key: 'target',
             header: 'Target unit',
-            render: (row) =>
-              row.target_object_id ? (
-                <Link to={`/system/${encodeURIComponent(row.target_object_id)}`} className="mono">
+            render: (row) => {
+              const path = row.kind === 'Triggers' && timerPath !== undefined
+                ? timerPath
+                : row.target_object_id && `/system/${encodeURIComponent(row.target_object_id)}`;
+              return path ? (
+                <Link to={path} className="mono">
                   {row.canonical_target ?? row.target_unit}
                 </Link>
               ) : (
                 <span className="mono">{row.canonical_target ?? row.target_unit}</span>
-              ),
+              );
+            },
           },
           {
             key: 'resolution',

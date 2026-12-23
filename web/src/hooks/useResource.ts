@@ -9,7 +9,7 @@
  *
  * Two properties matter more than the size:
  *
- *  - **A refresh never blanks the screen.** Previous data stays visible with `refreshing`
+ *  - **A refresh keeps accessible data.** Previous data stays visible with `refreshing`
  *    set, so an operator watching a value does not lose it to a spinner.
  *  - **Transport failure and domain state stay separate.** This hook reports only whether a
  *    body arrived. What the body *says* — `unknown`, `stale`, `partial` — is the domain
@@ -138,6 +138,12 @@ export interface UseResourceOptions {
 }
 
 function toApiError(cause: unknown, path: string): ApiError {
+  // A lost response body doesn't undo an HTTP refusal. Stored readers must
+  // not treat that status as a retryable transport failure and retain data.
+  if (cause instanceof ApiError && cause.kind === 'unreachable' && (cause.status === 401 || cause.status === 403)) {
+    return new ApiError({ kind: 'backend', path: cause.path, status: cause.status,
+      code: `http_${cause.status}`, message: `Read refused (HTTP ${cause.status}).` });
+  }
   if (cause instanceof ApiError) return cause;
   return new ApiError({
     kind: 'malformed',
@@ -218,6 +224,8 @@ export function useResource<T>(
         // A cancellation is this component's own doing, not something an operator did or
         // needs to see. Leave the last state alone.
         if (error.kind === 'cancelled' || flight.controller.signal.aborted) return;
+        // A new read after access loss must start empty, even on global refresh.
+        if (error.status === 401 || error.status === 403) dataRef.current = null;
         setResource({ status: 'failed', error, retry: refresh });
       }
     })();

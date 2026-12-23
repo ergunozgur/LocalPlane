@@ -1,44 +1,64 @@
-/**
- * Network — every interface LocalPlane has observed.
- *
- * The columns are the axes the product insists are independent: management, ownership,
- * reconciliation, health and freshness. A bridge Docker runs is `observed` and `attributed`
- * and may be perfectly healthy; a managed interface may be drifted and healthy at once. The
- * table shows them side by side rather than reducing them to one status word.
- *
- * **The list is flat.** The hierarchy — which port carries which network, which container
- * sits on which bridge — lives in the topology's `.port` rows and in each object's own
- * workspace. A tree here would invent a containment the kernel does not report, and would
- * put a disclosure triangle between an operator and every second interface.
- *
- * What the rows took from the design and kept: whole-row activation, a drifted row that
- * carries its state in the row itself, the three-shape symbol language instead of three
- * word-pills, the capability that produced the row as a sub-entry under its name, and a
- * reserved traffic slot that stays empty because no throughput series exists.
- */
-
-import { Link, useNavigate } from 'react-router-dom';
-import { Plate, PlateBody, PlateHead } from '@/components/primitives/Plate';
-import { DataTable } from '@/components/primitives/DataTable';
-import { StatusMark, StatusPill } from '@/components/semantic/StatusPill';
-import { ManagementChip, ReconciliationChip } from '@/components/semantic/SemanticGlyph';
+import { useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
+import { Link, NavigationType, useLocation, useNavigate, useNavigationType, useSearchParams } from 'react-router-dom';
+import { Plate, PlateBody, PlateFoot, PlateHead } from '@/components/primitives/Plate';
+import { ManagementChip } from '@/components/semantic/SemanticGlyph';
 import { ObservationOutcome } from '@/components/semantic/ObservationOutcome';
-import { Value } from '@/components/semantic/UnknownValue';
 import { ResourceView } from '@/components/states/ResourceView';
-import { Degraded, Empty } from '@/components/states/SurfaceState';
+import { Degraded } from '@/components/states/SurfaceState';
 import { PageHeader } from '../PageHeader';
 import { ScopeBar } from '@/components/layout/ScopeBar';
 import { useHostName } from '@/hooks/useEstateCounts';
 import { AddressingSummary } from './AddressingSummary';
-import styles from './NetworkList.module.css';
+import { InterfaceTable } from './InterfaceTable';
+import { InterfaceLinkState } from './InterfaceLinkState';
+import { InterfaceTraffic } from './InterfaceTraffic';
+import { historyFor, trafficSeries, useTrafficHistory } from './trafficHistory';
+import { readProblem } from './trafficPair';
+import { LinkDesigner } from './links/LinkDesigner';
+import { Uplinks } from './uplinks/Uplinks';
+import { RouteWorkspace } from './routes/RouteWorkspace';
+import { DnsView } from './dns/DnsView';
+import { Neighbours } from './neighbours/Neighbours';
+import { exactSource } from './interfaceRecords';
+import { accessLost } from './useConnectivity';
+import styles from './InterfacePanels.module.css';
 import { SweepCaveat, SweepFoot } from '@/dashboard/widgets/shared';
-import { inventoryMembership, membershipCounts } from '@/domain/inventory';
-import {
-  freshness as freshnessOf,
-  health as healthOf,
-  ownershipState,
-} from '@/domain/vocabulary';
+import { membershipCounts } from '@/domain/inventory';
+import { formatTimestamp } from '@/domain/format';
 import { useNetworkObservation } from './useNetworkObservation';
+
+type ReturnLink = { host: string; href: string; origin?: string };
+
+// Keep only the exact destination and its origin in the list history entry.
+// Neither a display name nor a row index survives duplicate names and reordering.
+function useInterfaceReturn(host: string | undefined) {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const action = useNavigationType();
+  const results = useRef<HTMLDivElement>(null);
+  const restored = useRef(false);
+  useLayoutEffect(() => {
+    if (!results.current || restored.current) return;
+    restored.current = true;
+    const saved = (location.state as { returnLink?: ReturnLink } | null)?.returnLink;
+    if (action !== NavigationType.Pop || !saved || saved.host !== host || document.activeElement !== document.body) return;
+    const links = Array.from(results.current.querySelectorAll<HTMLAnchorElement>('a[href]'));
+    const sameTarget = links.filter(link => link.getAttribute('href') === saved.href);
+    const match = sameTarget.find(link => link.dataset.origin === saved.origin);
+    (match ?? sameTarget[0] ?? results.current.querySelector<HTMLElement>('a[aria-current="page"]'))?.focus();
+  }, [action, host, location.state]);
+
+  function remember(href: string, origin?: string) {
+    const returnLink = { host, href, origin };
+    navigate(location, { replace: true, state: { ...location.state as object, returnLink } });
+  }
+  function capture(event: MouseEvent) {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+    const link = (event.target as Element).closest<HTMLAnchorElement>('a[href^="/network/"]');
+    if (link) remember(link.getAttribute('href')!, link.dataset.origin);
+  }
+  return { results, capture, remember };
+}
 
 export function NetworkList(): JSX.Element {
   const {
@@ -49,17 +69,49 @@ export function NetworkList(): JSX.Element {
     retryStoredRead,
   } = useNetworkObservation();
   const hostName = useHostName();
-  const navigate = useNavigate();
+  const [params] = useSearchParams();
+  const { hash } = useLocation();
+  const uplinks = params.get('view') === 'uplinks';
+  const routes = params.get('view') === 'routes';
+  const dns = params.get('view') === 'dns';
+  const neighbours = params.get('view') === 'neighbours';
+  const scoped = routes || dns || neighbours;
+  const traffic = params.get('view') === 'traffic';
+  const interfaces = !uplinks && !scoped && !traffic;
+  const inventory = resource.status === 'success' ? resource : null;
+  const { results, capture, remember } = useInterfaceReturn(inventory?.data.host_id);
+  const selected = scoped && inventory && exactSource(inventory.data, params);
+  function peer(view: string) {
+    const next = new URLSearchParams(params);
+    if (view) next.set('view', view);
+    else next.delete('view');
+    if (!selected || !['routes', 'dns', 'neighbours'].includes(view)) next.delete('source');
+    return `/network${next.size ? `?${next}` : ''}${hash}`;
+  }
   const refreshPending = outcome?.phase === 'observing' || outcome?.phase === 'reading';
 
-  const listCount = resource.status === 'success' ? resource.data.count : undefined;
+  // The inventory hook can retain a previous list across failed retries. A
+  // later transport error must not restore a refused list on any peer.
+  const denied = accessLost(storedReadError) || (outcome && 'error' in outcome && accessLost(outcome.error));
+  const [refusedRead, setRefusedRead] = useState<Date>();
+  if (denied && inventory && refusedRead !== inventory.fetchedAt) setRefusedRead(inventory.fetchedAt);
+  const hidden = denied || (inventory && refusedRead === inventory.fetchedAt);
+  const listCount = inventory?.data.count;
+  const history = useTrafficHistory(!hidden && listCount ? inventory?.data.host_id : undefined, interfaces || traffic);
+  if (inventory && (hidden || (scoped && storedReadError))) {
+    return <div className="outcome" role="alert">
+      {denied ? 'Network access lost. Reload after access is restored.' : 'Stored interface read failed. Network evidence hidden.'}
+      {storedReadError && <button type="button" className="btn sm" disabled={inventory.refreshing}
+        onClick={retryStoredRead}>Re-read stored records</button>}
+    </div>;
+  }
 
   return (
     <>
       <PageHeader
-        title="Network"
-        count={listCount}
-        annotation="Management, ownership, reconciliation, health and freshness are independent of one another. An observed object does not drift; a drifted one may be perfectly healthy. Stored records stay visible until an explicit observation and a successful stored-record reread."
+        title={routes ? 'Routes' : dns ? 'DNS' : neighbours ? 'Neighbours' : traffic ? 'Traffic' : 'Network'}
+        count={interfaces || traffic ? listCount : undefined}
+        annotation={traffic ? 'Stored totals can reset · sample times may differ.' : undefined}
       >
         <button
           type="button"
@@ -99,200 +151,89 @@ export function NetworkList(): JSX.Element {
       <ResourceView resource={resource} what="interface list" loadingLabel="Reading interfaces…">
         {(list, meta) => {
           const membership = membershipCounts(list.interfaces);
-          const managed = list.interfaces.filter((i) => i.management.state === 'managed').length;
+          const sweep = list.last_sweep;
+          const completed = sweep?.freshness === 'never_observed' ? null : formatTimestamp(sweep?.completed_at);
+          const counts = (
+            <div className={styles.coverage}>
+              <span><b>{list.count}</b> stored</span>
+              <span><b>{membership.latestSighted}</b> latest-sighted</span>
+              {membership.retainedNotSeen > 0 && <span><b>{membership.retainedNotSeen}</b> retained</span>}
+              {membership.membershipUnknown > 0 && <span><b>{membership.membershipUnknown}</b> membership unknown</span>}
+              {sweep && <span>Inventory · {completed ?? 'time unknown'}{sweep.freshness === 'stale' && ' · stale'}</span>}
+            </div>
+          );
+          const caveat = SweepCaveat({ sweep: list.last_sweep });
+          const foot = !list.last_sweep && list.interfaces.length > 0 ? (
+            <PlateFoot>No inventory sweep recorded. These are stored interface records.</PlateFoot>
+          ) : <SweepFoot sweep={list.last_sweep} subject="interfaces" />;
+          const pending = meta.refreshing || refreshPending;
+          const stored = historyFor(history, list.host_id);
+          const series = new Map(interfaces && stored
+            ? list.interfaces.map(row => [row.object_id, trafficSeries(stored, list.host_id, row)] as const) : []);
+          const problem = readProblem(list, outcome, pending, !!storedReadError);
+          const failed = !pending && (!!problem || (!!outcome && outcome.phase !== 'complete'));
           return (
-          <>
+          <div ref={results} onClickCapture={interfaces || uplinks ? capture : undefined}>
             <ScopeBar
+              stackTabs
               crumbs={[{ label: hostName, to: '/' }, { label: 'network' }]}
               tabs={[
                 {
-                  to: '/network',
+                  to: peer(''),
                   label: 'Interfaces',
                   count: list.count,
-                  end: true,
+                  current: interfaces,
                   drift: list.interfaces.some((item) => item.reconciliation === 'drifted'),
                 },
+                { to: peer('uplinks'), label: 'Uplinks', current: uplinks },
+                { to: peer('routes'), label: 'Routes', current: routes },
+                { to: peer('dns'), label: 'DNS', current: dns },
+                { to: peer('neighbours'), label: 'Neighbours', current: neighbours },
+                { to: peer('traffic'), label: 'Traffic', current: traffic },
               ]}
               observedAt={meta.fetchedAt}
             />
 
-            <Plate quiet>
-            <PlateHead
-              title="Interfaces"
-              meta="stored interface observations, including retained history"
-              asOf={meta.fetchedAt.toLocaleTimeString()}
-              chips={
-                <>
-                  <span className={styles.chip}>
-                    <b>{managed}</b> managed
-                  </span>
-                  <span className={styles.chip} title="retained stored records returned">
-                    <b>{list.count}</b> stored
-                  </span>
-                  <span className={styles.chip}>
-                    <b>{membership.latestSighted}</b> latest-sighted
-                  </span>
-                  {membership.retainedNotSeen > 0 ? (
-                    <span className={styles.chip}>
-                      <b>{membership.retainedNotSeen}</b> retained
-                    </span>
-                  ) : null}
-                  {membership.membershipUnknown > 0 ? (
-                    <span className={styles.chip}>
-                      <b>{membership.membershipUnknown}</b> membership unknown
-                    </span>
-                  ) : null}
-                </>
-              }
-            />
-            {SweepCaveat({ sweep: list.last_sweep }) ? (
-              <PlateBody tight>
-                <SweepCaveat sweep={list.last_sweep} />
-              </PlateBody>
-            ) : null}
-            <DataTable
-              caption="Network interfaces"
-              rows={list.interfaces}
-              rowKey={(row) => row.object_id}
-              onRowActivate={(row) => navigate(`/network/${row.object_id}`)}
-              rowTone={(row) => (row.reconciliation === 'drifted' ? 'attention' : undefined)}
-              emptyState={
-                <Empty
-                  title="No interfaces observed"
-                  explanation="With no sweep to explain it, an empty list means nobody looked — not that this host has no interfaces."
-                />
-              }
-              columns={[
-                {
-                  key: 'health',
-                  header: '',
-                  width: '30px',
-                  align: 'center',
-                  render: (row) => <StatusMark semantic={healthOf(row.health?.state)} />,
-                },
-                {
-                  key: 'name',
-                  header: 'Interface',
-                  render: (row) => (
-                    <span className={styles.nameCell}>
-                      <Link to={`/network/${row.object_id}`} className="mono">
-                        {row.name}
-                      </Link>
-                      {/* The capability that produced this row. It names the *mechanism that
-                          read it*, which is a fact about this object — not permission to do
-                          anything with it, which only a published plan can answer. */}
-                      <span className={styles.capability}>
-                        {row.observation?.capability ?? 'never observed'}
-                        {row.observation?.provider ? ` · ${row.observation.provider}` : ''}
+            {uplinks ? (
+              <Uplinks list={list} fetchedAt={meta.fetchedAt} blocked={pending || failed} />
+            ) : routes ? (
+              <RouteWorkspace list={list} blocked={pending || failed} />
+            ) : dns ? (
+              <DnsView list={list} blocked={pending || failed} />
+            ) : neighbours ? (
+              <Neighbours list={list} blocked={pending || failed} />
+            ) : traffic ? (
+              <InterfaceTraffic key={list.host_id} list={list} history={history} blocked={problem}
+                coverage={<>{counts}{caveat}</>} foot={foot} />
+            ) : (
+              <div className={styles.grid}>
+                <LinkDesigner key={list.host_id} list={list} fetchedAt={meta.fetchedAt} pending={pending} failed={failed} />
+                <Plate lead className={styles.inventory}>
+                  <PlateHead
+                    title="Interfaces"
+                    meta="all stored records"
+                    chips={(['managed', 'observed', 'observe_only'] as const).map(state => (
+                      <span key={state} className={styles.stateCount}>
+                        <b>{list.interfaces.filter(i => i.management.state === state).length}</b>
+                        <ManagementChip state={state} size="sm" />
                       </span>
-                    </span>
-                  ),
-                },
-                { key: 'kind', header: 'Kind', render: (row) => <Value value={row.interface_kind} mono /> },
-                {
-                  key: 'state',
-                  header: 'Link',
-                  render: (row) => <Value value={row.link?.operstate} mono />,
-                },
-                {
-                  key: 'mtu',
-                  header: 'MTU',
-                  align: 'right',
-                  render: (row) => (
-                    <Value value={row.link?.mtu} mono reason="the kernel did not report an MTU" />
-                  ),
-                },
-                {
-                  key: 'addresses',
-                  header: 'Addresses',
-                  render: (row) =>
-                    row.addresses === null ? (
-                      <Value value={null} reason="no address source was available" />
-                    ) : row.addresses.length === 0 ? (
-                      <span className="mono" title="Observed, and it has none.">
-                        none
-                      </span>
-                    ) : (
-                      <span className="mono">
-                        {row.addresses[0]?.address}/{row.addresses[0]?.prefix_length}
-                        {row.addresses.length > 1 ? ` +${row.addresses.length - 1}` : ''}
-                      </span>
-                    ),
-                },
-                {
-                  // Three axes, three shapes: circle for health, square for management, mono
-                  // operator for reconciliation. Three word-pills in a row made them look
-                  // like one status repeated.
-                  key: 'management',
-                  header: 'Management',
-                  render: (row) => <ManagementChip state={row.management.state} />,
-                },
-                {
-                  key: 'reconciliation',
-                  header: 'Reconciliation',
-                  render: (row) => <ReconciliationChip state={row.reconciliation} />,
-                },
-                {
-                  key: 'ownership',
-                  header: 'Ownership',
-                  render: (row) => (
-                    <StatusPill
-                      semantic={ownershipState(row.ownership.state)}
-                      size="sm"
-                      token={row.ownership.configured_by?.owner.provider ?? row.ownership.reason}
-                    />
-                  ),
-                },
-                {
-                  key: 'freshness',
-                  header: 'Observed',
-                  render: (row) => (
-                    <StatusPill semantic={freshnessOf(row.observation?.freshness)} size="sm" />
-                  ),
-                },
-                {
-                  key: 'membership',
-                  header: 'Latest inventory',
-                  render: (row) => (
-                    <StatusPill semantic={inventoryMembership(row.observed_in_latest_sweep)} size="sm" />
-                  ),
-                },
-                {
-                  // The reserved traffic slot. LocalPlane keeps no throughput history, so
-                  // nothing is drawn here — the space is held so a real series can arrive
-                  // without every row in the table moving.
-                  key: 'traffic',
-                  header: (
-                    <span title="LocalPlane keeps no throughput history. The column is held open so a real series can arrive without every row moving.">
-                      Traffic
-                    </span>
-                  ),
-                  width: '64px',
-                  render: () => (
-                    <span
-                      className={styles.trafficSlot}
-                      aria-hidden="true"
-                      title="No traffic history is kept, so there is no line to draw."
-                    />
-                  ),
-                },
-                {
-                  key: 'open',
-                  header: '',
-                  align: 'right',
-                  render: (row) => (
-                    <Link to={`/network/${row.object_id}`} className={styles.open}>
-                      open ›
-                    </Link>
-                  ),
-                },
-              ]}
-            />
-            <SweepFoot sweep={list.last_sweep} subject="interfaces" />
-          </Plate>
-
-          <AddressingSummary interfaces={list.interfaces} observedAt={meta.fetchedAt} />
-        </>);
+                    ))}
+                    asOf={`read ${meta.fetchedAt.toLocaleTimeString()}`}
+                  >
+                    <Link to={peer('uplinks')} className="btn sm quiet">Uplinks ›</Link>
+                  </PlateHead>
+                  {caveat && <PlateBody tight>{caveat}</PlateBody>}
+                  <InterfaceTable list={list} series={series} remember={remember} />
+                  {Array.from(series.values()).some(points => points.some(p => p.interval && (p.interval.rx !== null || p.interval.tx !== null))) &&
+                    <div className={styles.coverage}>Trends · RX / TX interval averages (B/s) if continuous · per-interface scale · stored order</div>}
+                  {counts}
+                  {foot}
+                </Plate>
+                <AddressingSummary interfaces={list.interfaces} observedAt={meta.fetchedAt} />
+                <InterfaceLinkState interfaces={list.interfaces} series={series} history={history} uplinks={peer('uplinks')} />
+              </div>
+            )}
+        </div>);
       }}
     </ResourceView>
   </>

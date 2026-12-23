@@ -27,7 +27,9 @@ tell them apart.
 
 from __future__ import annotations
 
+import json
 import logging
+import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -69,7 +71,7 @@ from localplane.protocol.capabilities import (
     CAPABILITY_SYSTEMD_UNITS_OBSERVE,
     CapabilityStatus,
 )
-from localplane.protocol.providers import ProviderStatus
+from localplane.protocol.providers import SOURCE_DOCKER_CONTAINERS, ProviderStatus
 from localplane.protocol.wire import PROTOCOL_VERSION
 
 LOG = logging.getLogger("localplane.backend.ingest")
@@ -77,7 +79,7 @@ LOG = logging.getLogger("localplane.backend.ingest")
 
 @dataclass(frozen=True)
 class IngestResult:
-    """What one ingested sweep did. ``status`` comes from the agent's own derivation."""
+    """What one ingested sweep did, including any gaps discovered during ingestion."""
 
     sweep_id: str
     host_id: str
@@ -319,14 +321,10 @@ class Ingestor:
         objects: list[dict[str, Any]] = []
         observations: list[dict[str, Any]] = []
 
-        for observed in batch.get("containers", []):
+        rows, issues = _container_rows(batch)
+        status = "partial" if issues and batch["status"] == "ok" else batch["status"]
+        for container_id, observed in rows.items():
             facts = observed["facts"]
-            container_id = facts.get("container_id")
-            if not isinstance(container_id, str) or not container_id:
-                # An observation with no identity is not one LocalPlane can record. The
-                # agent already reports this as an issue on the batch; dropping it here is
-                # the same refusal an interface with no name would get.
-                continue
             identity = identify_container(host_id=host_id, container_id=container_id)
             health = derive_container_health(facts)
             management = classify_container_management(facts)
@@ -376,13 +374,13 @@ class Ingestor:
             "scope": batch.get("scope", "inventory"),
             "provider": batch["provider"],
             "provider_version": batch["provider_version"],
-            "status": batch["status"],
+            "status": status,
             "started_at": batch["started_at"],
             "completed_at": batch["completed_at"],
             "received_at": received_at,
             "object_count": len(observations),
             "missing": [],
-            "issues": list(batch.get("issues", [])),
+            "issues": issues,
         }
 
         with self._db.transaction():
@@ -397,9 +395,9 @@ class Ingestor:
             extra={
                 "sweep_id": sweep_id,
                 "host_id": host_id,
-                "status": batch["status"],
+                "status": status,
                 "objects": len(observations),
-                "issues": len(batch.get("issues", [])),
+                "issues": len(issues),
                 "provider_version": batch["provider_version"],
             },
         )
@@ -407,10 +405,10 @@ class Ingestor:
             sweep_id=sweep_id,
             host_id=host_id,
             agent_instance_id=agent_instance_id,
-            status=batch["status"],
+            status=status,
             object_count=len(objects),
             observation_count=len(observations),
-            issues=list(batch.get("issues", [])),
+            issues=issues,
             providers=[
                 {
                     "provider": batch["provider"],
@@ -834,6 +832,65 @@ class ObservationCoordinator:
         hello = self._client.hello()
         self._ingestor.ingest_handshake(hello)
         return hello
+
+
+def _container_rows(
+    batch: dict[str, Any],
+) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
+    """Account for each wire row before recording a complete inventory."""
+    supplied = batch.get("containers")
+    rows = supplied if isinstance(supplied, list) else []
+    accepted: dict[str, dict[str, Any]] = {}
+    ambiguous: set[str] = set()
+    for row in rows:
+        facts = row.get("facts") if isinstance(row, dict) else None
+        if not isinstance(facts, dict):
+            continue
+        key = facts.get("container_id")
+        if (
+            not isinstance(key, str)
+            or not re.fullmatch(r"[0-9a-f]{12,64}", key)
+            or facts.get("short_id", key[:12]) != key[:12]
+            or (facts.get("name") is not None and not isinstance(facts["name"], str))
+            or not isinstance(row.get("method"), str)
+            or not isinstance(row.get("observed_at"), str)
+            or row.get("fidelity") not in ("complete", "partial", "degraded")
+        ):
+            continue
+        # Compare on the wire, where e.g. running=true and running=1 differ.
+        previous = accepted.setdefault(key, row)
+        if previous is not row and json.dumps(previous, sort_keys=True) != json.dumps(
+            row, sort_keys=True
+        ):
+            ambiguous.add(key)
+
+    # Never choose between conflicting observations or count a prefix twice.
+    ordered = sorted(accepted)
+    for key, following in zip(ordered, ordered[1:]):
+        if following.startswith(key):
+            ambiguous.add(key)
+    for key in ambiguous:
+        del accepted[key]
+
+    issues = list(batch.get("issues", []))
+    detail = batch.get("detail", {})
+    counts = ("inspected", "listed") if batch["status"] == "ok" else ("inspected",)
+    if (
+        not isinstance(supplied, list)
+        or len(accepted) != len(rows)
+        or not isinstance(detail, dict)
+        or any(
+            type(detail[field]) is not int or detail[field] != len(rows)
+            for field in counts if field in detail
+        )
+    ):
+        issues.append({
+            "source": SOURCE_DOCKER_CONTAINERS,
+            "code": "incomplete_container_inventory",
+            "message": "container rows or reported counts could not be reconciled",
+            "detail": {"received": len(rows), "accepted": len(accepted)},
+        })
+    return accepted, issues
 
 
 def _provider_rows(

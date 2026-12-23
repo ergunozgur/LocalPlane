@@ -1,0 +1,45 @@
+{
+  "observed_at": "2026-01-03T00:00:00+00:00",
+  "status": "partial",
+  "issues": [],
+  "advisories": "unknown",
+  "index_count": 1,
+  "oldest_index_age_seconds": 172800,
+  "unattended_interval_days": 1,
+  "upgrade_stamp": "2026-01-01T00:00:00+00:00",
+  "reboot_marker": "present",
+  "installed_count": 3,
+  "held_count": 1,
+  "compared_count": 2,
+  "available_count": 1,
+  "truncated": false,
+  "rows": [
+    {
+      "name": "libssl3",
+      "architecture": "amd64",
+      "installed": "3.0.13-0ubuntu3.4",
+      "held": true,
+      "candidate": "3.0.13-0ubuntu3.10",
+      "origin": "noble-security/main",
+      "comparison": "newer"
+    },
+    {
+      "name": "curl",
+      "architecture": "amd64",
+      "installed": "1:8.5.0-2ubuntu10.3",
+      "held": false,
+      "candidate": "1:8.5.0-2ubuntu10.4",
+      "origin": "noble-security/main",
+      "comparison": "newer"
+    },
+    {
+      "name": "libssl3",
+      "architecture": "i386",
+      "installed": "3.0.13-0ubuntu3.4",
+      "held": false,
+      "candidate": null,
+      "origin": null,
+      "comparison": "unknown"
+    }
+  ]
+}

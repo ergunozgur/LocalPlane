@@ -183,6 +183,7 @@ def test_the_privileged_helper_really_held_the_capability(live_report: dict):
     assert {
         name for name, c in capabilities.items() if c["mutating"]
     } == {"network.interface.set_mtu", "network.interface.mtu_guard",
+          "network.profile.ipv4_static",
           "docker.container.lifecycle", "systemd.service.lifecycle"}
     # The guard is available exactly where the write it would reverse is: it *is* that
     # write, deferred, so a host that could not perform one could not undo one either.

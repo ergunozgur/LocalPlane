@@ -1,0 +1,48 @@
+{
+  "observed_at": "2026-03-02T04:05:06+00:00",
+  "status": "partial",
+  "kernel": {
+    "release": "6.8.0-17-generic",
+    "build": "#17 SMP PREEMPT_DYNAMIC",
+    "boot_flags": ["ro", "quiet"],
+    "modules": {"count": 2, "selected": ["bridge"]},
+    "entropy_bits": 256,
+    "taint": 4096,
+    "reboot_marker": "present"
+  },
+  "coverage": "complete",
+  "sources": [
+    {"path": "/etc/sysctl.d/10-base.conf", "state": "dropin"},
+    {"path": "/usr/lib/sysctl.d/10-base.conf", "state": "shadowed"},
+    {"path": "/etc/sysctl.d/20-disabled.conf", "state": "masked"},
+    {"path": "/usr/lib/sysctl.d/20-disabled.conf", "state": "shadowed"},
+    {"path": "/usr/lib/sysctl.d/50-network.conf", "state": "dropin"},
+    {"path": "/run/sysctl.d/70-runtime.conf", "state": "dropin"},
+    {"path": "/etc/sysctl.conf", "state": "legacy"}
+  ],
+  "rows": [
+    {"key": "net.ipv4.ip_forward", "live": "1", "comparison": "different", "origins": [
+      {"path": "/etc/sysctl.d/10-base.conf", "line": 2, "kind": "exact", "value": "1"},
+      {"path": "/usr/lib/sysctl.d/50-network.conf", "line": 1, "kind": "exact", "value": "0"}
+    ]},
+    {"key": "net.ipv6.conf.all.forwarding", "live": null, "comparison": "missing", "origins": []},
+    {"key": "net.ipv4.conf.all.rp_filter", "live": "2", "comparison": "ambiguous", "origins": [
+      {"path": "/usr/lib/sysctl.d/50-network.conf", "line": 2, "kind": "pattern", "value": null}
+    ]},
+    {"key": "net.core.rmem_max", "live": "212992", "comparison": "runtime", "origins": []},
+    {"key": "net.core.somaxconn", "live": "4096", "comparison": "generated", "origins": [
+      {"path": "/run/sysctl.d/70-runtime.conf", "line": 1, "kind": "exact", "value": "1024"}
+    ]},
+    {"key": "vm.swappiness", "live": "60", "comparison": "ambiguous", "origins": [
+      {"path": "/etc/sysctl.d/10-base.conf", "line": 3, "kind": "exact", "value": "20"},
+      {"path": "/etc/sysctl.conf", "line": 1, "kind": "exact", "value": "60"}
+    ]},
+    {"key": "vm.overcommit_memory", "live": "0", "comparison": "runtime", "origins": []},
+    {"key": "fs.inotify.max_user_watches", "live": "524288", "comparison": "match", "origins": [
+      {"path": "/etc/sysctl.d/10-base.conf", "line": 4, "kind": "exact", "value": "524288"}
+    ]},
+    {"key": "fs.file-max", "live": "9223372036854775807", "comparison": "runtime", "origins": []},
+    {"key": "kernel.dmesg_restrict", "live": "1", "comparison": "runtime", "origins": []},
+    {"key": "kernel.kptr_restrict", "live": "2", "comparison": "runtime", "origins": []}
+  ]
+}

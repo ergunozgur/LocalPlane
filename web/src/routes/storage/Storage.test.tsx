@@ -183,13 +183,59 @@ it('makes refresh failure explicit rather than retaining current-looking evidenc
   expect(screen.queryByRole('button', { name: '/byte-pressure' })).not.toBeInTheDocument();
 });
 
-it.each(['busy', 'unavailable', 'partial'] as const)('shows %s and empty coverage truthfully', async (status) => {
-  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({ ...fixture(), status, mounts: [], namespace: status === 'partial' ? 'mnt:[42]' : null })));
+it('distinguishes timeouts and busy reads from empty results until an explicit refresh recovers', async () => {
+  const fetch = vi.fn().mockResolvedValueOnce(response(fixture()));
+  const failures = [
+    ['unavailable', 'Collection timed out: the 500 ms work limit expired.'],
+    ['busy', 'The previous collector has not been reaped. No new read started.'],
+    ['busy', 'Another filesystem request is in progress.'],
+    ['unavailable', 'Collection timed out: the 3000 ms overall limit expired.'],
+    ['unavailable', 'Collection timed out: both limits had expired when checked.'],
+  ] as const;
+  for (const [i, [status, reason]] of failures.entries()) {
+    fetch.mockResolvedValueOnce(response({ ...fixture(String(i).repeat(32)), status, reason, mounts: [], namespace: null }));
+  }
+  let recover!: (result: Response) => void;
+  fetch.mockImplementationOnce(() => new Promise<Response>((resolve) => { recover = resolve; }));
+  vi.stubGlobal('fetch', fetch);
+  const user = userEvent.setup();
+  render(<Storage />);
+  await observe(user);
+  await user.click(await screen.findByRole('button', { name: '/byte-pressure' }));
+  const refresh = screen.getByRole('button', { name: 'Refresh filesystems' });
+  for (const [i, [status, reason]] of failures.entries()) {
+    await user.click(refresh);
+    const coverage = await screen.findByRole('status');
+    expect(coverage).toHaveTextContent(`${status} observation`);
+    expect(coverage).toHaveTextContent(reason);
+    expect(coverage).toHaveTextContent('Mount count unknown');
+    expect(coverage).toHaveTextContent('Refresh filesystems');
+    expect(coverage).not.toHaveTextContent('0 / 0');
+    expect(screen.queryByText(/Select a mount|No mounts|byte-pressure/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('table')).not.toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: 'Filter mounts' })).not.toBeInTheDocument();
+    expect(fetch).toHaveBeenCalledTimes(i + 2);
+  }
+  refresh.focus();
+  await user.keyboard('{Enter}');
+  expect(refresh).toBeDisabled();
+  expect(screen.getByRole('status')).toHaveTextContent('Refreshing — previous observation, not current');
+  expect(screen.getByRole('status')).not.toHaveTextContent('Wait, then choose');
+  await act(async () => recover(response(fixture('b'.repeat(32)))));
+  expect(await screen.findByRole('button', { name: '/byte-pressure' })).toHaveAttribute('aria-pressed', 'false');
+  expect(screen.getByRole('status')).toHaveTextContent('2 / 3 listed mounts sampled');
+  expect(screen.queryByText(/Mount count unknown|timed out/)).not.toBeInTheDocument();
+});
+
+it.each(['complete', 'partial'] as const)('qualifies %s empty coverage in the agent namespace', async (status) => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({ ...fixture(), status, reason: 'Synthetic result.', mounts: [] })));
   const user = userEvent.setup();
   render(<Storage />);
   await observe(user);
   expect(await screen.findByText(`${status} observation`)).toBeInTheDocument();
-  expect(screen.getByText(/No mount rows were returned/)).toBeInTheDocument();
+  expect(screen.getByRole('status')).toHaveTextContent(status === 'complete'
+    ? 'No mounts listed in the agent namespace' : 'Mount count unknown');
+  expect(screen.queryByText(/0 \/ 0|Select a mount/)).not.toBeInTheDocument();
 });
 
 it('rejects malformed evidence and invalid counters before rendering', async () => {

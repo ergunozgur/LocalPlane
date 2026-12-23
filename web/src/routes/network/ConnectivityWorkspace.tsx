@@ -1,3 +1,4 @@
+import { useLayoutEffect } from 'react';
 import type { ManagementPath, NetworkInterface, ObjectProtection } from '@/api/types';
 import type { Resource } from '@/hooks/useResource';
 import { Link } from 'react-router-dom';
@@ -8,7 +9,9 @@ import { Value } from '@/components/semantic/UnknownValue';
 import { Disclosure, Gaps } from '@/components/semantic/Evidence';
 import { ConnectivityPanel, ConnectivityPolicy, type ConnectivityActionEvidence, type DiagnosticPolicyView } from './ConnectivityPanel';
 import { ConnectivitySnapshotView } from './ConnectivitySnapshotView';
-import { isNumericDestination, tcpTargetKey, type ConnectivityController, type DestinationResult } from './useConnectivity';
+import { InterfaceTabLink } from './ConfigureWorkspace';
+import { accessLost, isNumericDestination, tcpTargetKey, type ConnectivityController, type DestinationResult } from './useConnectivity';
+import { DnsComparison } from './DnsComparison';
 import styles from './ConnectivityPanel.module.css';
 import { tcpPolicyUnavailableReason } from './connectivityPolicy';
 
@@ -48,11 +51,12 @@ function destinationEvidence(result: DestinationResult): ConnectivityActionEvide
   };
 }
 
-export function ConnectivityWorkspace({ controller: c, iface, managementPath, protection }: {
+export function ConnectivityWorkspace({ controller: c, iface, managementPath, protection, workspaceDenied }: {
   controller: ConnectivityController;
   iface: NetworkInterface;
   managementPath: Resource<ManagementPath>;
   protection: Resource<ObjectProtection>;
+  workspaceDenied?: boolean;
 }): JSX.Element {
   const s = c.state;
   const policy = s.snapshot?.policy;
@@ -63,23 +67,41 @@ export function ConnectivityWorkspace({ controller: c, iface, managementPath, pr
       : policy.status === 'valid' && Array.isArray(policy.dns) && Array.isArray(policy.tcp) ? { state: 'ready', dnsNames: policy.dns, tcpEndpoints: policy.tcp.map(tcpTargetKey) }
         : { state: 'blocked', detail: `Policy status: ${policy.status}. Authorization has not been established; passive lookup remains separate.` };
   const busy = !!s.pending || s.reading;
-  const current = iface.observed_in_latest_sweep === true && iface.observation?.freshness === 'current';
+  const current = iface.object_id === s.objectId && iface.observed_in_latest_sweep === true && iface.observation?.freshness === 'current';
+  const denied = workspaceDenied || (managementPath.status === 'failed' && accessLost(managementPath.error))
+    || (protection.status === 'failed' && accessLost(protection.error));
   const activePolicy = policy?.status === 'valid' && policy.dns !== null && policy.tcp !== null && !!policy.digest && /^[0-9a-f]{64}$/.test(policy.digest)
-    && !s.policyRefused && !s.readError;
+    && !s.policyRefused && !s.readError && !denied;
+  // Diagnostic replies do not echo host or interface identity. Bind their lifetime
+  // to the existing workspace reads; stored resolver settings are not the vantage.
+  const stored = s.snapshot?.resolver.evidence;
+  // The management path alone describes the most recent host, not necessarily
+  // the owner of this object. Only the stored section is bound to the object.
+  const host = stored?.host_id;
+  const managementHost = managementPath.status === 'success' ? managementPath.data.host_id : null;
+  const comparable = current && !!host && managementHost === host && !!stored?.agent_instance_id
+    && !!iface.observation?.observation_id && !!iface.observation.sweep_id;
+  const scope = JSON.stringify([host, managementHost, stored?.agent_instance_id, iface.object_id,
+    iface.identity.basis, iface.identity.value, iface.observation?.observation_id, iface.observation?.sweep_id,
+    current, denied, policy?.status, policy?.digest]);
+  // The controller outlives the tab. Invalidate pending responses as well as visible rows.
+  useLayoutEffect(() => c.clearDns, [c.clearDns, scope]);
+  const canResolve = !busy && current && activePolicy && dns.includes(s.dnsName);
   const tcpPolicyReady = tcpPolicyUnavailableReason(policy) === null;
   const workbench = <Plate>
     <PlateHead title="Destination workbench" level={3} />
     <PlateBody>
       <div className={styles.toolbar}>
-        <button type="button" disabled={busy} onClick={() => c.reread()}>Re-read stored evidence</button>
-        <button type="button" disabled={busy} onClick={() => { void c.observe(); }}>Observe connectivity</button>
+        <button type="button" disabled={busy || denied} onClick={() => c.reread()}>Re-read stored evidence</button>
+        <button type="button" disabled={busy || denied} onClick={() => { void c.observe(); }}>Observe connectivity</button>
       </div>
       <p className={styles.note}>Re-read loads stored evidence. Observe collects passive evidence, then re-reads it; neither sends DNS or TCP diagnostic packets.</p>
       <div role="status" aria-live="polite" aria-atomic="true">
         {s.reading ? <p className={styles.state}>Reading stored connectivity evidence…</p> : null}
         {s.pending ? <p className={styles.state}>Waiting for {s.pending === 'observe' ? 'passive observation' : s.pending} result…</p> : null}
       </div>
-      {s.readError ? <p role="alert" className={styles.warning}>Stored read failed · {s.readError}. Previous evidence and results are retained.</p> : null}
+      {s.readError ? <p role="alert" className={styles.warning}>Stored read failed · {s.readError}{s.snapshot ? '. Showing previous stored evidence.' : null}</p> : null}
+      {denied ? <p role="alert" className={styles.warning}>Workspace access denied. Stored reads, observation and active diagnostics are disabled. Passive route lookup remains separate.</p> : null}
       {s.actionError ? <p role="alert" className={styles.warning}>Action failed · {s.actionError}</p> : null}
       {!current ? <p className={styles.warning}>Selected interface membership or freshness is not current. Active DNS and TCP actions are disabled. <Link to="/network">Open Network inventory to observe interfaces</Link>, use its explicit “Observe network” control, then reopen this interface. Observe connectivity does not refresh primary interface inventory. Passive route lookup remains destination-only; it does not bind the selected interface.</p> : null}
       {s.policyRefused ? <p className={styles.warning}>Diagnostic policy was refused or changed. Re-read stored evidence and review the exact authorized targets before an explicit retry.</p> : null}
@@ -89,15 +111,17 @@ export function ConnectivityWorkspace({ controller: c, iface, managementPath, pr
           <p className={styles.note}>One numeric address, no URL, prefix or zone. Kernel lookup only; no packets.</p>
           <button type="submit" disabled={busy || !isNumericDestination(s.destination)}>Look up route</button>
         </form>
-        <form aria-label="Authorized DNS lookup" onSubmit={(event) => { event.preventDefault(); void c.diagnostic('dns'); }}>
+        <form aria-label="Authorized DNS lookup" onSubmit={(event) => { event.preventDefault(); if (canResolve) void c.diagnostic('dns', comparable); }}>
           <label className={styles.field}>Authorized DNS name<select value={s.dnsName} onChange={(event) => c.update({ dnsName: event.target.value })}>
             <option value="">Select an authorized name</option>
             {s.dnsName && !dns.includes(s.dnsName) ? <option value={s.dnsName} disabled>{s.dnsName} — no longer authorized</option> : null}
             {dns.map((name) => <option key={name} value={name}>{name}</option>)}
           </select></label>
           <label className={styles.field}>DNS record type<select value={s.recordType} onChange={(event) => c.update({ recordType: event.target.value === 'AAAA' ? 'AAAA' : 'A' })}><option>A</option><option>AAAA</option></select></label>
-          <p className={styles.note}>Uses the configured host resolver.</p>
-          <button type="submit" disabled={busy || !current || !activePolicy || !dns.includes(s.dnsName)}>Resolve name</button>
+          <p className={styles.note}>Uses the host resolver. {comparable ? 'Resolve the same name and type twice to compare replies here.'
+            : !host || !stored?.agent_instance_id ? 'Comparison needs host evidence. Use Observe connectivity to collect it.'
+              : 'Comparison needs matching host and current interface evidence.'}</p>
+          <button type="submit" disabled={!canResolve}>Resolve name</button>
         </form>
         <form aria-label="Configured TCP handshake" onSubmit={(event) => { event.preventDefault(); void c.diagnostic('tcp'); }}>
           <label className={styles.field}>Configured TCP endpoint<select value={s.tcpTarget} onChange={(event) => c.update({ tcpTarget: event.target.value })}>
@@ -110,6 +134,7 @@ export function ConnectivityWorkspace({ controller: c, iface, managementPath, pr
           <button type="submit" disabled={busy || !current || !activePolicy || !tcpPolicyReady || !tcp.some((target) => tcpTargetKey(target) === s.tcpTarget)}>Check TCP endpoint</button>
         </form>
       </div>
+      {comparable && host && !denied ? <DnsComparison results={s.dnsResults} host={host} pending={s.pending === 'dns'} clear={c.clearDns} /> : null}
       <ConnectivityPolicy policy={policyView} metadata={policy ?? null} />
       <p className={styles.note}>Policy is administrator-provisioned outside the product; there is no UI editor or request override.</p>
       <p className={styles.note}>Each submission is independent; leaving the view does not cancel execution.</p>
@@ -126,7 +151,11 @@ export function ConnectivityWorkspace({ controller: c, iface, managementPath, pr
     result={s.result ? { state: 'complete', result: destinationEvidence(s.result) }
       : s.pending && s.pending !== 'observe' ? { state: 'pending', target: s.pendingTarget ?? 'unknown target' }
         : s.actionError ? { state: 'error', detail: s.actionError } : { state: 'idle' }}
-    configuration={s.snapshot && s.readAt ? <ConnectivitySnapshotView snapshot={s.snapshot} readAt={s.readAt} /> : <p className={styles.note}>Connectivity source layers have not been read. Missing evidence is not an empty configuration.</p>}
+    configuration={<>
+      <InterfaceTabLink tab="configure">Configure · network profile editor</InterfaceTabLink>
+      {s.snapshot && s.readAt ? <ConnectivitySnapshotView snapshot={s.snapshot} readAt={s.readAt} />
+        : <p className={styles.note}>Connectivity source layers have not been read. Missing evidence is not an empty configuration.</p>}
+    </>}
     context={<>
       <div className={styles.facts}><KeyValueList>
         <KeyValue label="Selected interface"><span className="mono">{iface.name} · {iface.object_id}</span></KeyValue>

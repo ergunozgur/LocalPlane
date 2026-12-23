@@ -1,0 +1,14 @@
+// Optional administrator policy. Replace the exact example unit before use.
+polkit.addRule(function(action, subject) {
+    if (action.id !== "org.freedesktop.systemd1.manage-units" ||
+        subject.user !== "localplane") {
+        return polkit.Result.NOT_HANDLED;
+    }
+    if (subject.system_unit === "localplane-agent.service" &&
+        subject.no_new_privileges === true &&
+        action.lookup("unit") === "example-worker.service" &&
+        action.lookup("verb") === "restart") {
+        return polkit.Result.YES;
+    }
+    return polkit.Result.NO;
+});

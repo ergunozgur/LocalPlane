@@ -7,7 +7,9 @@
  * page or a sibling route, and per-user preferences already have a scope in
  * `PreferencesProvider`.
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { HostRecord } from './HostRecord';
 import { Plate, PlateBody, PlateHead } from '@/components/primitives/Plate';
 import { KeyValue, KeyValueList } from '@/components/primitives/KeyValue';
 import { AppearanceSelect } from '@/components/layout/AppearanceSelect';
@@ -15,12 +17,16 @@ import { PageHeader } from './PageHeader';
 import styles from './Settings.module.css';
 import { useViewer } from '@/identity/viewer';
 import { endpoints } from '@/api/endpoints';
-import type { Installation, InstallationBuild } from '@/api/types';
+import type { Installation, InstallationBuild, InstallationMaintenance } from '@/api/types';
 import { ApiError } from '@/api/client';
 
 export function Settings(): JSX.Element {
-  const viewer = useViewer();
+  const [params] = useSearchParams();
+  return params.has('trail') ? <HostRecord /> : <ConsoleSettings />;
+}
 
+function ConsoleSettings(): JSX.Element {
+  const viewer = useViewer();
   return (
     <>
       <PageHeader
@@ -36,6 +42,14 @@ export function Settings(): JSX.Element {
               <AppearanceSelect />
             </KeyValue>
           </KeyValueList>
+        </PlateBody>
+      </Plate>
+
+      <Plate style={{ marginTop: 14 }}>
+        <PlateHead title="Data & state" level={3} meta="stored evidence · read-only" />
+        <PlateBody>
+          <Link to="?trail=host">Trace host record</Link>
+          <p className={styles.notice}>Provider coverage, network interfaces, intent revisions and operational records.</p>
         </PlateBody>
       </Plate>
 
@@ -108,21 +122,35 @@ const object = (value: unknown): value is Record<string, unknown> => typeof valu
 const strings = (value: unknown): value is string[] => Array.isArray(value) && value.every((v) => typeof v === 'string');
 const nullableString = (value: unknown) => value === null || typeof value === 'string';
 const buildShape = (value: unknown): boolean => object(value) && typeof value.status === 'string'
+  && typeof value.process === 'string'
   && ['build_id', 'version', 'source_commit', 'source_tree', 'source_digest'].every((k) => nullableString(value[k]))
   && (value.source_dirty === null || typeof value.source_dirty === 'boolean') && strings(value.reasons);
 const errorShape = (value: unknown): boolean => value === null || (object(value)
   && typeof value.code === 'string' && typeof value.message === 'string');
 const maintenanceShape = (value: unknown): boolean => object(value) && typeof value.status === 'string'
+  && ['active', 'closed', 'clear', 'disabled', 'unknown'].includes(value.status)
   && typeof value.active === 'boolean' && typeof value.as_of === 'string' && errorShape(value.refusal)
-  && (value.window === null || (object(value.window) && typeof value.window.window_id === 'string'
-    && typeof value.window.state === 'string'));
+  && (value.window === null || (object(value.window) && typeof value.window.state === 'string'
+    && (value.window.window_id === undefined || nullableString(value.window.window_id))
+    && (value.window.generation === undefined || value.window.generation === null || typeof value.window.generation === 'number')));
+
+// The diagnostic and each maintenance sample have microsecond timestamps.
+// Date.parse alone would admit an earlier sample in the same millisecond.
+function readMicros(stamp: string) {
+  const parts = stamp.match(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.(\d{1,6}))?(?:Z|[+-]\d\d:\d\d)$/);
+  if (!parts) return NaN;
+  const fraction = (parts[1] ?? '').padEnd(6, '0');
+  return Date.parse(stamp) * 1000 + Number(fraction.slice(3));
+}
 
 function installationShape(value: unknown): value is Installation {
-  if (!object(value) || typeof value.generated_at !== 'string' || !strings(value.gaps) || !buildShape(value.backend)
+  if (!object(value) || typeof value.generated_at !== 'string' || !Number.isSafeInteger(readMicros(value.generated_at))
+    || !strings(value.gaps) || !buildShape(value.backend)
     || !maintenanceShape(value.maintenance) || !object(value.agent) || !object(value.console)
     || !object(value.schema_identity) || !object(value.providers)) return false;
   const { agent, console: consoleIdentity, schema_identity: schema, providers } = value;
-  return typeof agent.reachable === 'boolean' && typeof agent.source === 'string' && typeof agent.as_of === 'string'
+  return typeof agent.reachable === 'boolean' && typeof agent.source === 'string'
+    && ['live', 'recorded', 'unavailable'].includes(agent.source) && typeof agent.as_of === 'string'
     && nullableString(agent.agent_instance_id) && (agent.build === null || buildShape(agent.build))
     && errorShape(agent.error) && (agent.maintenance === null || maintenanceShape(agent.maintenance))
     && typeof consoleIdentity.status === 'string' && nullableString(consoleIdentity.actual_digest)
@@ -137,10 +165,79 @@ function installationShape(value: unknown): value is Installation {
       && typeof p.discovered_at === 'string');
 }
 
+function packagedId(build: InstallationBuild | null, process: 'backend' | 'agent') {
+  return build?.status === 'packaged' && build.process === process && build.build_id
+    && /^sha256:[0-9a-f]{64}$/.test(build.build_id) ? build.build_id : null;
+}
+
+function windowId(window: InstallationMaintenance['window'] | undefined) {
+  return window?.window_id?.trim() ? window.window_id : null;
+}
+
+function generation(window: InstallationMaintenance['window'] | undefined) {
+  return window && Number.isSafeInteger(window.generation) && window.generation > 0 ? window.generation : null;
+}
+
+function compare(backend: string | number | null, agent: string | number | null) {
+  if (backend === null && agent === null) return 'Unknown for both components';
+  if (backend === null) return 'Unknown for backend';
+  if (agent === null) return 'Unknown for agent';
+  return backend === agent ? 'Match' : 'Backend and agent differ';
+}
+
+function sampleAtRead(sample: InstallationMaintenance | null, started: number) {
+  return sample && readMicros(sample.as_of) >= started ? sample : null;
+}
+
+// Marker inspection can fail after reading a valid window. Only the fence
+// becomes unknown. The opening build is neither a live ID nor a target.
+function fenceState(fence: InstallationMaintenance | null) {
+  if (!fence || fence.status === 'unknown'
+    || fence.active !== (fence.status === 'active')
+    || (fence.window && fence.window.state !== fence.status)) return null;
+  return fence.status;
+}
+
+function ComponentComparison({ data, liveAgent }: { data: Installation; liveAgent: boolean }): JSX.Element {
+  const started = readMicros(data.generated_at);
+  const backend = sampleAtRead(data.maintenance, started);
+  const agent = liveAgent ? sampleAtRead(data.agent.maintenance, started) : null;
+  const backendFence = fenceState(backend);
+  const agentFence = fenceState(agent);
+  const builds = compare(packagedId(data.backend, 'backend'), liveAgent ? packagedId(data.agent.build, 'agent') : null);
+  return <section aria-label="Component comparison">
+    <h4 className={styles.section}>Backend and agent at this read</h4>
+    {!liveAgent ? <p className={styles.notice}>No live agent evidence for this read. Re-read when the agent is reachable.</p> : null}
+    <KeyValueList>
+      <KeyValue label="Packaged builds">{builds}</KeyValue>
+      <KeyValue label="Fences">{backendFence && backendFence === agentFence
+        ? `Both ${backendFence}` : compare(backendFence, agentFence)}</KeyValue>
+      <KeyValue label="Window IDs">{compare(windowId(backend?.window), windowId(agent?.window))}</KeyValue>
+      <KeyValue label="Generations">{compare(generation(backend?.window), generation(agent?.window))}</KeyValue>
+      <KeyValue label="Separate checks">Loaded console: {data.console.status} · Schema: {data.schema_identity.status}</KeyValue>
+      <KeyValue label="Intended bundle">Not checked here</KeyValue>
+    </KeyValueList>
+  </section>;
+}
+
+function MaintenanceRows({ fence, started }: { fence: InstallationMaintenance | null; started: string }): JSX.Element {
+  const window = fence?.window ?? null;
+  return <KeyValueList>
+    <KeyValue label="Fence">
+      {fence?.status ?? 'unknown'}
+      {fence && !fenceState(sampleAtRead(fence, readMicros(started))) ? ' · not confirmed for this read' : null}
+      {fence ? <span className={styles.evidenceStamp}>As of {fence.as_of || 'unknown'}</span> : null}
+    </KeyValue>
+    <KeyValue label="Window"><span className="mono">{windowId(window) ?? 'none reported'}</span></KeyValue>
+    <KeyValue label="Generation">{generation(window) ?? 'unknown'}</KeyValue>
+    {fence?.refusal ? <KeyValue label="Refusal">{fence.refusal.code} — {fence.refusal.message}</KeyValue> : null}
+  </KeyValueList>;
+}
+
 function BuildRows({ identity }: { identity: InstallationBuild | null }): JSX.Element {
   return <KeyValueList>
     <KeyValue label="Identity">{identity?.status ?? 'unknown'}</KeyValue>
-    <KeyValue label="Build"><span className="mono">{identity?.build_id ?? 'unknown'}</span></KeyValue>
+    <KeyValue label="Build"><span className="mono">{identity?.build_id || 'unknown'}</span></KeyValue>
     <KeyValue label="Version">{identity?.version ?? 'unknown'}</KeyValue>
     <KeyValue label="Source digest"><span className="mono">{identity?.source_digest ?? 'unknown'}</span></KeyValue>
     <KeyValue label={identity?.source_dirty ? 'Base commit' : 'Source commit'}>
@@ -155,10 +252,10 @@ function BuildRows({ identity }: { identity: InstallationBuild | null }): JSX.El
 export function InstallationPlate(): JSX.Element {
   const [installation, setInstallation] = useState<Installation | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
   const pending = useRef<AbortController | null>(null);
 
-  const read = useCallback(async () => {
+  const read = async () => {
     pending.current?.abort();
     const request = new AbortController();
     pending.current = request;
@@ -179,17 +276,30 @@ export function InstallationPlate(): JSX.Element {
     } finally {
       if (!request.signal.aborted) setLoading(false);
     }
-  }, []);
+  };
 
-  useEffect(() => {
-    void read();
-    return () => pending.current?.abort();
-  }, [read]);
+  // Installation contacts the agent. Only a click starts a read, never a mount or effect replay.
+  useEffect(() => () => pending.current?.abort(), []);
 
-  const backend = installation?.backend;
+  if (!loading && !installation && !error) {
+    return (
+      <Plate style={{ marginTop: 14 }}>
+        <PlateHead title="Installation" level={3} meta="build and maintenance evidence" />
+        <PlateBody>
+          <button type="button" className={styles.reRead} onClick={() => { void read(); }}>
+            Read installation diagnostics
+          </button>
+          <p className={styles.notice}>Contacts the agent to compare the running components.</p>
+        </PlateBody>
+      </Plate>
+    );
+  }
+
   const agent = installation?.agent;
   const consoleIdentity = installation?.console;
-  const maintenance = installation?.maintenance;
+  const previous = loading || error !== null;
+  const liveAgent = installation !== null && agent?.source === 'live' && agent.reachable && !agent.error
+    && readMicros(agent.as_of) === readMicros(installation.generated_at);
 
   return (
     <Plate className={styles.installation} style={{ marginTop: 14 }} aria-label="Installation diagnostics">
@@ -207,30 +317,42 @@ export function InstallationPlate(): JSX.Element {
         <div aria-live="polite">
           {error ? <p role="alert" className={styles.error}>{error}</p> : null}
           {loading ? <p className={styles.deferred}>Reading installation diagnostics…</p> : null}
-          {installation && (error || loading) ? <p className={styles.deferred}>Previous diagnostic read — not refreshed. Its original timestamps remain below.</p> : null}
+          {installation && previous ? <p className={styles.notice}>Previous diagnostic read — not refreshed. Current agreement is unknown.</p> : null}
+          {installation && !previous ? <ComponentComparison data={installation} liveAgent={liveAgent} /> : null}
         </div>
+        <p className={styles.notice}>
+          After a restart, sign in again and re-read. From a fresh read, compare both build IDs, the loaded console digest and applied
+          migration checksums offline against the intended bundle’s <code>release.json</code>. Matching builds do not
+          verify the update or lift a maintenance fence.
+        </p>
         {installation ? (
           <>
             {installation.gaps.length ? <p className={styles.deferred}>Diagnostic gaps: {installation.gaps.join(' · ')}</p> : null}
             <div className={styles.componentGrid}>
             <section aria-label="Backend build">
-            <h4 className={styles.section}>Backend</h4>
-            <BuildRows identity={backend ?? null} />
+            <h4 className={styles.section}>{previous ? 'Previous backend' : 'Backend'}</h4>
+            <KeyValueList>
+              <KeyValue label="Evidence">Backend process · {installation.generated_at}</KeyValue>
+            </KeyValueList>
+            <BuildRows identity={installation.backend} />
+            <MaintenanceRows fence={installation.maintenance} started={installation.generated_at} />
             </section>
             <section aria-label="Agent build">
-            <h4 className={styles.section}>Agent</h4>
+            <h4 className={styles.section}>{previous ? 'Previous agent' : 'Agent'}</h4>
             <KeyValueList>
-              <KeyValue label="Reachable">{agent?.reachable ? 'yes' : 'no'}</KeyValue>
-              <KeyValue label="Evidence">{agent?.source ?? 'unknown'} · {agent?.as_of ?? 'unknown'}</KeyValue>
+              <KeyValue label="Evidence">{agent?.source === 'live'
+                ? (previous ? 'Previous response' : liveAgent ? 'Live agent' : 'Unconfirmed agent response')
+                : agent?.source} · {agent?.as_of || 'timestamp unknown'}</KeyValue>
+              <KeyValue label="Reachable at read">{liveAgent ? 'yes' : agent?.reachable ? 'unconfirmed' : 'no'}</KeyValue>
               <KeyValue label="Instance"><span className="mono">{agent?.agent_instance_id ?? 'unknown'}</span></KeyValue>
               {agent?.error ? <KeyValue label="Refusal">{agent.error.code} — {agent.error.message}</KeyValue> : null}
-              <KeyValue label="Agent fence">{agent?.maintenance?.status ?? 'unknown'}</KeyValue>
             </KeyValueList>
             <BuildRows identity={agent?.build ?? null} />
+            <MaintenanceRows fence={agent?.maintenance ?? null} started={installation.generated_at} />
             </section>
             </div>
 
-            <h4 className={styles.section}>Loaded console</h4>
+            <h4 className={styles.section}>{previous ? 'Previous loaded console' : 'Loaded console'}</h4>
             <KeyValueList>
               <KeyValue label="Identity">{consoleIdentity?.status ?? 'unknown'}</KeyValue>
               <KeyValue label="Actual digest"><span className="mono">{consoleIdentity?.actual_digest ?? 'unknown'}</span></KeyValue>
@@ -238,7 +360,7 @@ export function InstallationPlate(): JSX.Element {
               {consoleIdentity?.reasons.length ? <KeyValue label="Reasons">{consoleIdentity.reasons.join(' · ')}</KeyValue> : null}
             </KeyValueList>
 
-            <h4 className={styles.section}>Schema</h4>
+            <h4 className={styles.section}>{previous ? 'Previous schema' : 'Schema'}</h4>
             <KeyValueList>
               <KeyValue label="Match">{installation.schema_identity.status}</KeyValue>
               <KeyValue label="Applied migrations">{installation.schema_identity.applied.length || 'unknown; no rows reported'}</KeyValue>
@@ -250,15 +372,7 @@ export function InstallationPlate(): JSX.Element {
                 <KeyValue key={row.version} label={`${row.version} · ${row.name}`}><span className="mono">{row.checksum}</span></KeyValue>)}</KeyValueList>
             </details> : null}
 
-            <h4 className={styles.section}>Maintenance</h4>
-            <KeyValueList>
-              <KeyValue label="Fence">{maintenance?.status ?? 'unknown'}</KeyValue>
-              <KeyValue label="Window"><span className="mono">{maintenance?.window?.window_id ?? 'none reported'}</span></KeyValue>
-              <KeyValue label="As of">{maintenance?.as_of ?? 'unknown'}</KeyValue>
-              <KeyValue label="Refusal">{maintenance?.refusal ? `${maintenance.refusal.code} — ${maintenance.refusal.message}` : 'none reported'}</KeyValue>
-            </KeyValueList>
-
-            <h4 className={styles.section}>Provider capability evidence</h4>
+            <h4 className={styles.section}>{previous ? 'Previous provider capability evidence' : 'Provider capability evidence'}</h4>
             <KeyValueList>
               <KeyValue label="Source">{installation.providers.source} · {installation.providers.as_of ?? 'timestamp unknown'}</KeyValue>
               {installation.providers.reasons.length ? <KeyValue label="Reasons">{installation.providers.reasons.join(' · ')}</KeyValue> : null}
@@ -272,10 +386,8 @@ export function InstallationPlate(): JSX.Element {
           </>
         ) : !loading && !error ? <p className={styles.deferred}>Installation identity is unknown.</p> : null}
         <p className="note" style={{ marginTop: 11, maxWidth: '80ch' }}>
-          This plate is read-only. It shows the build identity the backend reports for itself,
-          the agent it can reach, the compiled console it loaded, and whether a maintenance
-          window is open. Capability availability is not live provider health or permission to
-          manage it. Recorded evidence may be stale. No setting here performs an update, restart or restore.
+          Capability availability is not live provider health or permission to manage it.
+          Recorded evidence may be stale. No setting here performs an update, restart or restore.
         </p>
       </PlateBody>
     </Plate>

@@ -58,7 +58,7 @@ export function IntentPanel({
       <PlateHead
         title="Intent"
         level={3}
-        meta={managed ? 'what LocalPlane retains for this object' : 'nothing is retained'}
+        meta={managed ? 'what LocalPlane retains for this object' : 'no active intent'}
         chips={
           <StatusPill
             semantic={reconciliationOf(object.reconciliation)}
@@ -133,36 +133,27 @@ export function IntentPanel({
                 )}
               </div>
             ) : null}
-
-            {history.status === 'success' && history.data && history.data.intents.length > 0 ? (
-              <Disclosure summary="Intent history" count={history.data.count}>
-                <p className={styles.note}>
-                  Revising intent replaces the active version and keeps the one it replaced.
-                  Nothing here was written to the host: a drift that ends this way is resolved{' '}
-                  <code>intent_revised</code>, never as though anything had been put right.
-                </p>
-                <KeyValueList>
-                  {history.data.intents.map((version) => (
-                    <KeyValue
-                      key={version.intent_id}
-                      label={
-                        <span className="mono">
-                          v{version.version}
-                          {version.active ? ' ·' : ''}
-                        </span>
-                      }
-                      hint={formatTimestamp(version.created_at) ?? undefined}
-                    >
-                      <span className={styles.revision}>
-                        <Value value={version.origin} mono />
-                        {version.active ? <span className={styles.active}>in force</span> : null}
-                      </span>
-                    </KeyValue>
-                  ))}
-                </KeyValueList>
-              </Disclosure>
-            ) : null}
           </>
+        )}
+        {history.status === 'success' && history.data?.object_id === object.object_id &&
+          history.data.active_intent_id === (object.intent?.intent_id ?? null) && history.data.intents.length > 0 && (
+          <Disclosure summary="Intent history" count={history.data.count}>
+            <p className={styles.note}>
+              Revisions and releases keep earlier versions. Closing drift this way does not restore host settings.
+            </p>
+            <KeyValueList>
+              {history.data.intents.map((version) => (
+                <KeyValue key={version.intent_id} label={<span className="mono">v{version.version}</span>}
+                  hint={formatTimestamp(version.created_at) ?? undefined}>
+                  <span className={styles.revision}>
+                    <Value value={version.origin} mono />
+                    {version.active ? <span className={styles.active}>in force</span> : null}
+                  </span>
+                  {' '}<Value value={version.intent_id} mono />
+                </KeyValue>
+              ))}
+            </KeyValueList>
+          </Disclosure>
         )}
       </PlateBody>
       <PlateFoot source="reconciliation is recomputed on every read; it is never stored" />

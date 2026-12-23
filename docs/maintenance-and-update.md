@@ -18,9 +18,39 @@ returns the external maintenance window and pending/refusal evidence. Configurat
 and installed identity are explicitly unavailable/unknown; no database or credential
 is opened to manufacture an identity or clear the pending guard.
 
+### Check a bundle before downtime
+
+Before `open`, with the [installation roots and service identity](installation.md)
+set, run this from a **trusted source checkout** containing the command, using
+the release's Python version. Pass the unpacked directory containing `release.json`,
+not an archive. Keep it separate from configuration, data and runtime directories.
+
+```sh
+PYTHONPATH="$PWD/src" python3 -B -s -P -m localplane.maintenance_cli inspect-update /srv/releases/candidate
+```
+
+Alternatively, from a trusted directory use the **already installed** release's
+`bin/localplane-maintenance inspect-update /srv/releases/candidate` if it includes
+this command. Do not run the candidate's wrapper or put its code on `PYTHONPATH`.
+Inspection checks exact files, layout, vendor metadata and platform for both
+releases, including the configured installed path and ownership. It neither
+stages code nor opens a window. `--dry-run` only prints a plan.
+
+Compare `installed` and `candidate`: `same_build` compares exact build IDs,
+not version labels. Two `0.1.0` releases can be different builds. Exit 0 means
+the ordered migration filenames and checksums in the manifests are `identical`
+or `append_only` (see `added_migrations`). A shorter or conflicting history
+returns `manifest_history_diverged`; empty, partial or ambiguous migration
+evidence returns `manifest_history_incomplete`. On any refusal (nonzero exit),
+investigate the reported error before scheduling downtime.
+
+This is not proof of provenance, running identity, database compatibility or
+update readiness. No database or credentials are opened. The actual update
+still checks the current store under the maintenance fence.
+
 ## Update sequence
 
-1. Review the target bundle, exact immutable paths, platform/dependency matrix,
+1. Inspect the target bundle as above. Review exact immutable paths, platform/dependency matrix,
    current authenticated diagnostics and explicit administrator command packet.
    Preserve existing Runs, Changes, outcomes, holds, confirmations and history.
 2. Run `localplane-maintenance open`; retain the returned random window ID.
@@ -77,6 +107,7 @@ With both services stopped under the same active window, run:
 localplane-maintenance revert <installed-build-id> --window <window-id> --snapshot <snapshot-id>
 ```
 
+Supply the full `sha256:` build ID from the manifest, not the directory slug.
 The target must already exist as verified root-owned immutable code. Compatibility
 is checked against the **CURRENT** store, including migration checksums and ordered
 schema prefix, before changing the environment. An older release that lacks a

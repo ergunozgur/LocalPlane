@@ -1,0 +1,15 @@
+.timeline {
+  overflow-wrap: anywhere;
+}
+
+.timeline p, .secondary {
+  margin: 8px 0 0;
+  color: var(--dim);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.secondary { margin-top: 2px; }
+.reading { display: block; }
+.timeline table { margin-top: 8px; }
+.timeline a { text-decoration: underline; text-underline-offset: 2px; }

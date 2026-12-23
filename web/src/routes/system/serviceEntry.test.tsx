@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
-import type { Run, SystemdUnit, SystemdUnitList } from '@/api/types';
+import type { ManagementPath, Run, SystemdUnit, SystemdUnitList } from '@/api/types';
 import { GlobalSearch } from '@/components/layout/GlobalSearch';
 import { refreshAll } from '@/hooks/useResource';
 import { serviceIntentUrl } from '@/domain/serviceIntent';
@@ -28,7 +28,11 @@ function backend(detail: SystemdUnit = service) {
   };
   const mock = vi.fn<typeof fetch>(async (input, init) => {
     const path = urlOf(input);
-    if (init?.method === 'POST') return response({ ...fixture, run_id: 'new-run', object_id: target } satisfies Partial<Run>, 201);
+    if (init?.method === 'POST') {
+      if (typeof init.body !== 'string') throw new Error('Expected JSON service plan');
+      return response({ ...fixture, run_id: 'new-run', object_id: target,
+        object_name: service.canonical_id, operation: JSON.parse(init.body).operation.type } satisfies Partial<Run>, 201);
+    }
     return response(table[path] ?? {}, table[path] ? 200 : 404);
   });
   vi.stubGlobal('fetch', mock);
@@ -174,6 +178,68 @@ describe('typed service entry', () => {
     await act(async () => finish(response({ ...service, observation: { ...base.observation!, freshness: 'stale' } })));
     expect(screen.queryByRole('button', { name: /^Plan / })).not.toBeInTheDocument();
     expect(writes()).toEqual([]);
+  });
+
+  it.each([true, false])('keeps one pending observation through a staged detail refresh (success: %s)', async (success) => {
+    const mock = backend();
+    mount(serviceIntentUrl(target, 'systemd.service.restart'));
+    const observe = () => screen.getByRole('button', { name: 'Observe management path' });
+    const plan = () => screen.getByRole('button', { name: 'Plan restart' });
+    await screen.findByRole('button', { name: 'Plan restart' });
+    const original = mock.getMockImplementation()!;
+    let detail!: (value: Response) => void;
+    let observation!: (value: Response) => void;
+    const path = '/api/v1/management-path/observations/refresh';
+    mock.mockImplementation((input, init) => {
+      if (urlOf(input) === detailPath(target)) return new Promise(resolve => { detail = resolve; });
+      if (urlOf(input) === path) return new Promise(resolve => { observation = resolve; });
+      return original(input, init);
+    });
+    fireEvent.click(observe());
+    act(refreshAll);
+    await screen.findByText(/Current service evidence is unavailable/);
+    expect(screen.queryByRole('button', { name: /^Plan / })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Observe management path' })).toBeNull();
+    await act(async () => detail(response(service)));
+    expect(observe()).toBeDisabled();
+    expect(plan()).toBeDisabled();
+    fireEvent.click(observe());
+    fireEvent.click(plan());
+    expect(writes().map(([url]) => url)).toEqual([path]);
+    const stored = BACKEND['/api/v1/management-path'] as ManagementPath;
+    await act(async () => observation(success
+      ? response({ recorded: true, management_path: { ...stored, reason: 'route_lookup_failed',
+        transport: { ...stored.transport, usable: true }, evidence: { observed_at: stored.as_of } } })
+      : response({}, 503)));
+    const outcome = success ? /Recorded ·/ : /Observation failed/;
+    await screen.findByText(outcome);
+    act(refreshAll);
+    await screen.findByText(/Current service evidence is unavailable/);
+    await act(async () => detail(response(service)));
+    expect(screen.getByText(outcome)).toBeVisible();
+    expect(observe()).toBeEnabled();
+    expect(plan()).toBeEnabled();
+    expect(writes()).toHaveLength(1);
+  });
+
+  it('ignores a late path response after changing targets, including during another observation', async () => {
+    const mock = backend();
+    const original = mock.getMockImplementation()!;
+    const requests: ((value: Response) => void)[] = [];
+    mock.mockImplementation((input, init) => init?.method === 'POST'
+      ? new Promise(resolve => requests.push(resolve)) : original(input, init));
+    mount(serviceIntentUrl(target, 'systemd.service.restart'));
+    const observe = { name: 'Observe management path' };
+    fireEvent.click(await screen.findByRole('button', observe));
+    await userEvent.click(screen.getByRole('link', { name: 'Other intent' }));
+    fireEvent.click(await screen.findByRole('button', observe));
+    await act(async () => requests[0]!(response({}, 503)));
+    expect(screen.queryByText(/Observation failed/)).toBeNull();
+    expect(screen.getByRole('button', observe)).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Plan stop' })).toBeDisabled();
+    await act(async () => requests[1]!(response({ recorded: false, management_path: BACKEND['/api/v1/management-path'] })));
+    expect(screen.getByRole('button', { name: 'Plan stop' })).toBeEnabled();
+    expect(writes()).toHaveLength(2);
   });
 
   it('ignores an aborted old detail response after navigation to a different intent', async () => {

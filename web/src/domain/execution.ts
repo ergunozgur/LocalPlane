@@ -1,5 +1,5 @@
 /**
- * The execution gate. One function, one authority.
+ * The ordinary execution gate. Interactive decisions use operatorPlanBlock separately.
  *
  * **An agent capability is not permission to act, and this file exists so that no component
  * can mistake it for one.** Measured on a live host while this was written, when the backend
@@ -17,13 +17,14 @@
  * does not. A UI that gated a Start button on the capability list would render an enabled
  * control for whatever the plan does not allow. So the gate reads `PlanExecution`, which
  * only a published plan carries, and the absence of a plan is reported as what it is: not
- * assessed. Authenticated systemd controls use this gate and the published confirmation.
+ * assessed. Keep this assessment intact for review of the published ordinary policy.
  *
  * Nothing here decides whether an operation is *safe*. That judgement is the backend's and
  * arrives already made, in `availability`, `eligibility` and `blockers`. This file only
  * decides whether a control may be drawn.
  */
-import type { PlanConfirmation, PlanExecution } from '@/api/types';
+import type { PlanConfirmation, PlanExecution, Run } from '@/api/types';
+import { parseTimestamp } from './format';
 
 export type ExecutionGateState =
   /** The backend published a plan whose executor exists and whose apply path is open. */
@@ -102,7 +103,34 @@ export function executionGate(
   }
 }
 
-/** The only operation family with frontend management controls. */
+export function confirmed(run: Run, consumed: boolean): boolean {
+  const { preview: p, confirmation: c } = run;
+  if (c?.policy === 'operator-choice/1') {
+    // The published ordinary policy may demand typing. This distinct decision
+    // records no statement and is never an unused grant for another request.
+    return consumed && c.consumed && !!c.confirmation_id && !!c.consumed_by_attempt_id &&
+      c.source === 'authenticated_request' && c.consumed_by_attempt_id === run.change?.mutation.attempt_id &&
+      !!parseTimestamp(c.satisfied_at) && !!parseTimestamp(c.consumed_at) &&
+      p.confirmation.satisfied && c.preview_id === p.preview_id && c.preview_digest === p.preview_digest &&
+      c.method === 'acknowledge' && c.required_method === 'acknowledge' && c.typed_statement === null;
+  }
+  // The backend renders today's name, but a consumed statement is historical.
+  // A rename must not strand the guard on the same durable object.
+  return p.confirmation.satisfied && !!c?.confirmation_id && c.preview_id === p.preview_id &&
+    c.preview_digest === p.preview_digest && c.required_method === p.confirmation.method &&
+    c.method === p.confirmation.method && (c.method !== 'typed' ||
+      (typeof c.typed_statement === 'string' && !!c.typed_statement && (consumed || c.typed_statement === run.object_name))) &&
+    c.consumed === consumed && (consumed ? !!c.consumed_by_attempt_id : !c.consumed_by_attempt_id);
+}
+
+/** Run detail and Composer must agree about an unused approval before Apply. */
+export function hasUnusedApproval(run: Run): boolean {
+  const record = run.confirmation;
+  return !!record && confirmed(run, false) && record.policy === run.preview.confirmation.policy &&
+    record.consumed_at === null && !!parseTimestamp(record.satisfied_at);
+}
+
+/** The operation family with ordinary Apply controls in Composer. */
 export const OPERATIONS_WITH_UI_CONTROLS = Object.freeze([
   'systemd.service.start',
   'systemd.service.stop',

@@ -17,6 +17,78 @@ const response = (fields: Record<string, unknown> = {}) => ({
 afterEach(() => { cleanup(); vi.resetAllMocks(); });
 
 describe('ServiceJournal', () => {
+  it('combines literal MESSAGE and exact priority without searching timestamps or missing-value labels', async () => {
+    const entries = [
+      { timestamp: 't3', priority: '6', message: 'A.* first', boot_id: 'boot', invocation_id: null },
+      { timestamp: 't2', priority: null, message: null, boot_id: 'boot', invocation_id: null },
+      { timestamp: 't1', priority: '3', message: 'a.* third', boot_id: 'boot', invocation_id: null },
+    ];
+    mockRead.mockResolvedValue(response({ entries, coverage: 'partial', truncated: true, gaps: ['file omitted'] }));
+    renderJournal();
+    fireEvent.click(screen.getByText('Acknowledge and read journal'));
+    const text = await screen.findByRole('textbox', { name: 'Filter messages' });
+    const priority = screen.getByRole('combobox', { name: 'Priority' });
+    fireEvent.change(text, { target: { value: 'a.*' } });
+    expect(screen.getByText(/2 of 3 shown/)).toBeVisible();
+    expect(screen.getAllByRole('listitem').slice(-2).map(row => row.querySelector('header')?.textContent))
+      .toEqual(['t3 · priority 6', 't1 · priority 3']);
+    fireEvent.change(priority, { target: { value: '3' } });
+    expect(screen.getByText(/1 of 3 shown/)).toBeVisible();
+    expect(screen.queryByText('A.* first')).toBeNull();
+    expect(screen.getByText('a.* third')).toBeVisible();
+    fireEvent.change(priority, { target: { value: 'unknown' } });
+    for (const value of ['not supplied', 't2', ' ']) {
+      fireEvent.change(text, { target: { value } });
+      expect(screen.getByText(/0 of 3 shown.*No matches in this excerpt/)).toBeVisible();
+    }
+    expect(screen.getByText(/partial journal-file access/i)).toBeVisible();
+    expect(screen.getByText(/truncated by the fixed collection limits/i)).toBeVisible();
+    expect(screen.getByText('file omitted')).toBeVisible();
+    fireEvent.click(screen.getByText('Clear filters'));
+    expect(screen.getByText(/3 of 3 shown/)).toBeVisible();
+    expect(screen.getByText('MESSAGE not supplied for this entry')).toBeVisible();
+    expect(mockRead).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['denied', /Access denied/],
+    ['unavailable', /Journal unavailable/],
+  ] as const)('keeps earlier entries on timeout but clears them and filters on %s', async (status, label) => {
+    const refusal = response({ status, entries: [], coverage: 'unknown', retrieved_at: '2026-10-01T10:02:00Z' });
+    mockRead.mockResolvedValueOnce(response({ retrieved_at: '2026-10-01T10:00:00Z' }))
+      .mockResolvedValueOnce(response({ status: 'timeout', entries: [], coverage: 'unknown', retrieved_at: '2026-10-01T10:01:00Z' }))
+      .mockResolvedValueOnce(refusal).mockResolvedValueOnce(refusal)
+      .mockResolvedValueOnce(response());
+    renderJournal();
+    const read = screen.getByText('Acknowledge and read journal');
+    fireEvent.click(read);
+    fireEvent.change(await screen.findByRole('textbox'), { target: { value: 'literal' } });
+    fireEvent.click(read);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/timed out.*10:01:00Z/);
+    expect(screen.getByText('Earlier result · worker.service')).toBeVisible();
+    expect(screen.getByText(/Entries returned.*10:00:00Z/)).toBeVisible();
+    expect(screen.getByRole('textbox')).toHaveValue('literal');
+    for (let attempt = 0; attempt < 2; attempt++) {
+      fireEvent.click(read);
+      await screen.findByText(label);
+      expect(screen.queryByText(/literal|Earlier result/)).toBeNull();
+      expect(screen.queryByRole('textbox')).toBeNull();
+    }
+    fireEvent.click(read);
+    expect(await screen.findByRole('textbox')).toHaveValue('');
+  });
+
+  it('clears loaded evidence and filter on a canonical change alone, without a read', async () => {
+    mockRead.mockResolvedValue(response());
+    const view = renderJournal();
+    fireEvent.click(screen.getByText('Acknowledge and read journal'));
+    fireEvent.change(await screen.findByRole('textbox'), { target: { value: 'literal' } });
+    view.rerender(<MemoryRouter><ServiceJournal objectId="obj-1" canonicalId="other.service" /></MemoryRouter>);
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(screen.queryByText(/literal/)).toBeNull();
+    expect(mockRead).toHaveBeenCalledTimes(1);
+  });
+
   it('does not read automatically; exposes the warning before each explicit read and renders message as text', async () => {
     mockRead.mockResolvedValue(response());
     renderJournal();

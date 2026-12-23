@@ -6,12 +6,20 @@
  * confirmation it demands, how it would be verified, whether a guard is available and what
  * recovery exists — and this page renders all of it rather than reducing it to a verdict.
  *
- * The `how` block is the authority on whether anything may be executed. A legacy plan can
+ * The `how` block records the published ordinary execution policy. A legacy plan can
  * still read `not_implemented` with `capability_declared_by_agent: true`, and both are shown
  * together because the pair keeps the lesson: a probed mechanism and an executable plan are
  * different facts. Only an eligible published systemd preview can enable ordinary apply.
  */
-import { Link, useParams } from 'react-router-dom';
+import { Link, useLocation, useParams } from 'react-router-dom';
+import type { Run } from '@/api/types';
+import { reconcileMtu } from '@/api/interfaceManagement';
+import { changeUrl } from '@/domain/recordLink';
+import { recordedEffect, recordedState } from './recordEvidence';
+import { MtuRunTrace } from './MtuTrace';
+import { ProfileRun } from './ProfileRun';
+import { profileOperation } from '@/api/operatorRecovery';
+import { RunRequirements } from './RunRequirements';
 import { useRun } from '@/hooks/useRun';
 import { RunComposer, RequestFailure } from '@/components/composer/RunComposer';
 import { Plate, PlateBody, PlateHead } from '@/components/primitives/Plate';
@@ -27,25 +35,40 @@ import { executionGate, buildOffersControl } from '@/domain/execution';
 import {
   executionAvailability,
   executionEligibility,
-  hostEffect,
   protection as protectionOf,
   managementPathRelation,
-  runState,
   humanise,
 } from '@/domain/vocabulary';
 import { formatTimestamp, formatTypedValue } from '@/domain/format';
 import styles from './RunDetail.module.css';
 
+type PlannedService = Pick<Run, 'run_id' | 'host_id' | 'object_id' | 'object_name' | 'operation'>;
+
 export function RunDetail(): JSX.Element {
   const { runId = '' } = useParams();
+  const selection = (useLocation().state as { plannedService?: PlannedService } | null)?.plannedService;
   const controller = useRun(runId);
   const run = controller.run;
-  if (!run) return <>
+  const mismatch = run && selection && (selection.run_id !== run.run_id || selection.host_id !== run.host_id ||
+    selection.object_id !== run.object_id || selection.object_name !== run.object_name || selection.operation !== run.operation);
+  if (!run || mismatch || controller.readDenied) return <>
     <PageHeader title="Run" back={{ to: '/operations', label: 'Operations' }} />
-    {controller.readError ? <><RequestFailure error={controller.readError} /><button type="button" onClick={controller.refresh}>Refresh Run</button></> : <p role="status">Reading run…</p>}
+    {mismatch ? <p role="alert">This Run does not match the selected service and action. Return to Lifecycle.</p> :
+      controller.readError ? <RequestFailure error={controller.readError} /> :
+      <p role="status">{controller.reading ? 'Reading run…' : 'No matching Run available.'}</p>}
+    {!controller.reading && <button type="button" onClick={controller.refresh}>Refresh Run</button>}
   </>;
+  if (run.operation === profileOperation) return <ProfileRun key={runId} run={run} />;
   const preview = run.preview;
+  const mtu = run.operation === reconcileMtu;
   const gate = executionGate(preview.how, preview.confirmation);
+  const interactive = mtu || buildOffersControl(run.operation);
+  const protection = (status: string) => {
+    const recorded = protectionOf(status);
+    return interactive && status !== 'clear'
+      ? { ...recorded, description: 'This finding affects ordinary policy. Review possible interruption before an operator decision.' }
+      : recorded;
+  };
 
   return (
     <>
@@ -54,26 +77,30 @@ export function RunDetail(): JSX.Element {
         back={{ to: '/operations', label: 'Operations' }}
         annotation={preview.operation.summary}
       >
-        <StatusPill semantic={runState(run.state)} token={run.state} />
-        <StatusPill semantic={hostEffect(run.host_effect)} />
+        <StatusPill semantic={recordedState(run.state)} token={run.state} />
+        <StatusPill semantic={recordedEffect(run.host_effect)} />
       </PageHeader>
 
-      <RunComposer key={`${run.run_id}:${preview.preview_id}:${preview.preview_digest}`} run={run} controller={controller} />
+      <RunRequirements run={run} controller={controller} />
+
+      {mtu ? <MtuRunTrace run={run} controller={controller} /> :
+        <RunComposer key={`${run.run_id}:${preview.preview_id}:${preview.preview_digest}`} run={run} controller={controller} />}
 
       <div className={styles.columns}>
         <div className={styles.column}>
-          {/* HOW — the execution gate. First, because it governs everything else. */}
+          {/* HOW — ordinary policy, not the interactive decision. */}
           <Plate tone={gate.state === 'not_implemented' ? undefined : 'attention'}>
-            <PlateHead title="Execution" level={3} meta="whether this could run at all" />
+            <PlateHead title="Execution" level={3} meta="at publication · not current permission" />
             <PlateBody>
               <Conclusion
                 semantic={executionAvailability(preview.how.availability)}
                 token={preview.how.availability}
               />
               <div className={styles.gateRow}>
-                <span className="label">Eligibility</span>
+                <span className="label">Ordinary eligibility</span>
                 <StatusPill
-                  semantic={executionEligibility(preview.how.eligibility)}
+                  semantic={{ ...executionEligibility(preview.how.eligibility),
+                    description: 'Recorded eligibility at publication, not authority to execute now.' }}
                   token={preview.how.eligibility}
                 />
               </div>
@@ -100,14 +127,9 @@ export function RunDetail(): JSX.Element {
                     reason="LocalPlane does not truthfully know which provider would perform this"
                   />
                 </KeyValue>
-                <KeyValue label="Control offered here">
-                  <span className={styles.noControl}>
-                    {buildOffersControl(run.operation) ? 'systemd Composer above; the published gate and confirmation govern apply' : 'no controls for this operation in this build'}
-                  </span>
-                </KeyValue>
               </KeyValueList>
 
-              <Gaps items={gate.blockers} label="Blockers" limit={gate.blockers.length} />
+              <Gaps items={gate.blockers} label="Ordinary policy blockers" limit={gate.blockers.length} />
 
               {preview.how.note ? (
                 <p className={styles.note}>{preview.how.note}</p>
@@ -123,6 +145,7 @@ export function RunDetail(): JSX.Element {
                 <KeyValue label="Object">
                   <Value value={preview.what.object_name} mono />
                 </KeyValue>
+                <KeyValue label="Object ID"><Value value={run.object_id} mono /></KeyValue>
                 <KeyValue label="Kind"><Value value={preview.what.kind} mono /></KeyValue>
                 {preview.what.kind === 'field' ? (
                   <>
@@ -157,14 +180,18 @@ export function RunDetail(): JSX.Element {
             <PlateHead title="Protection" level={3} />
             <PlateBody>
               <Conclusion
-                semantic={protectionOf(preview.protection.status)}
+                semantic={protection(preview.protection.status)}
                 token={preview.protection.status}
                 why={preview.protection.reason}
               />
               <div className={styles.gateRow}>
                 <span className="label">Management path</span>
                 <StatusPill
-                  semantic={managementPathRelation(preview.protection.management_path)}
+                  semantic={buildOffersControl(run.operation) && preview.protection.management_path === 'unknown'
+                    ? { tone: 'neutral', label: 'assessed by service effects', description: 'Service protection uses the effect graph, not the interface relation.' }
+                    : mtu && preview.protection.management_path === 'unknown'
+                      ? { tone: 'unknown', label: 'unknown', description: 'This connection may use the interface. A disconnect is possible.' }
+                      : managementPathRelation(preview.protection.management_path)}
                   token={preview.protection.management_path}
                 />
               </div>
@@ -173,7 +200,7 @@ export function RunDetail(): JSX.Element {
                   {preview.protection.assessed.map((reason) => (
                     <KeyValue key={reason.reason} label={<span className="mono">{reason.reason}</span>}>
                       <span className={styles.inline}>
-                        <StatusPill semantic={protectionOf(reason.status)} size="sm" />
+                        <StatusPill semantic={protection(reason.status)} size="sm" />
                         <Value value={reason.detail} mono />
                       </span>
                     </KeyValue>
@@ -249,12 +276,19 @@ export function RunDetail(): JSX.Element {
 
           {/* CONFIRMATION */}
           <Plate>
-            <PlateHead title="Confirmation" level={3} />
+            <PlateHead title="Confirmation" level={3} meta="ordinary policy at publication" />
             <PlateBody>
               <KeyValueList>
                 <KeyValue label="Required">{preview.confirmation.required ? 'yes' : 'no'}</KeyValue>
-                <KeyValue label="Method"><Value value={preview.confirmation.method} mono /></KeyValue>
-                <KeyValue label="Satisfied">{preview.confirmation.satisfied ? 'yes' : 'no'}</KeyValue>
+                <KeyValue label="Ordinary method"><Value value={preview.confirmation.method} mono /></KeyValue>
+                {run.confirmation && <KeyValue label="Recorded decision">
+                  {run.confirmation.method} · {run.confirmation.policy}
+                </KeyValue>}
+                <KeyValue label="Satisfied" hint={run.confirmation?.consumed
+                  ? `consumed · ${formatTimestamp(run.confirmation.consumed_at) ?? 'time unavailable'}`
+                  : 'record status only, not authorization'}>
+                  {preview.confirmation.satisfied ? 'yes' : 'no'}
+                </KeyValue>
                 <KeyValue
                   label="Satisfiable"
                   hint={preview.confirmation.unsatisfiable_reason ?? undefined}
@@ -272,10 +306,10 @@ export function RunDetail(): JSX.Element {
 
           {/* VERIFICATION / GUARD / RECOVERY */}
           <Plate>
-            <PlateHead title="Verification" level={3} />
+            <PlateHead title={mtu ? 'Verification plan' : 'Verification'} level={3} />
             <PlateBody>
               <KeyValueList>
-                <KeyValue label="Executed">{preview.verification.executed ? 'yes' : 'no'}</KeyValue>
+                {!mtu && <KeyValue label="Executed">{preview.verification.executed ? 'yes' : 'no'}</KeyValue>}
                 <KeyValue label="Capability"><Value value={preview.verification.capability} mono /></KeyValue>
                 <KeyValue label="Provider"><Value value={preview.verification.provider} mono /></KeyValue>
                 <KeyValue label="Condition"><Value value={preview.verification.condition} mono /></KeyValue>
@@ -287,24 +321,24 @@ export function RunDetail(): JSX.Element {
           </Plate>
 
           <Plate>
-            <PlateHead title="Connection guard" level={3} />
+            <PlateHead title={mtu ? 'Guard at preview' : 'Connection guard'} level={3} />
             <PlateBody>
               <Conclusion
                 semantic={
                   preview.guard.availability === 'available'
-                    ? { tone: 'good', label: 'available', description: 'A guarded path exists for this plan.' }
+                    ? { tone: 'neutral', label: 'available', description: 'Guard support at preview, not evidence of arming or permission to write.' }
                     : { tone: 'neutral', label: 'unavailable', description: 'No connection guard is offered for this plan.' }
                 }
                 token={preview.guard.availability}
                 why={preview.guard.reason}
               />
-              <p className={styles.policy}>{preview.guard.guarantee}</p>
+              <p className={styles.policy}>{mtu && 'If armed: '}{preview.guard.guarantee}</p>
               <Gaps items={preview.guard.unmet} label="Unmet prerequisites" />
             </PlateBody>
           </Plate>
 
           <Plate>
-            <PlateHead title="Recovery" level={3} />
+            <PlateHead title={mtu ? 'Recovery plan' : 'Recovery'} level={3} />
             <PlateBody>
               <KeyValueList>
                 <KeyValue label="Mode"><Value value={preview.recovery.mode} mono /></KeyValue>
@@ -325,7 +359,10 @@ export function RunDetail(): JSX.Element {
             <PlateBody>
               <KeyValueList>
                 <KeyValue label="Preview id"><Tag title={preview.preview_id}>{preview.preview_id}</Tag></KeyValue>
-                <KeyValue label="Digest"><Tag title={preview.preview_digest}>{preview.preview_digest}</Tag></KeyValue>
+                {run.confirmation && <KeyValue label="Plan binding">
+                  {run.confirmation.preview_id === preview.preview_id && run.confirmation.preview_digest === preview.preview_digest
+                    ? 'Confirmation matches the preview ID and digest' : 'Confirmation has a preview ID or preview digest mismatch'}
+                </KeyValue>}
                 <KeyValue label="Published"><Value value={formatTimestamp(preview.published_at)} /></KeyValue>
                 <KeyValue label="Validity" hint={preview.validity.state}>
                   <Value value={formatTimestamp(preview.validity.as_of)} />
@@ -336,7 +373,8 @@ export function RunDetail(): JSX.Element {
                   <KeyValueList>
                     {preview.validity.reasons.map((reason) => (
                       <KeyValue key={reason.code} label={<span className="mono">{reason.code}</span>}>
-                        {reason.detail && Object.keys(reason.detail).length > 0 ? (
+                        {reason.code === 'plan_digest_changed' ? 'Published and current plan digests differ' :
+                          reason.detail && Object.keys(reason.detail).length > 0 ? (
                           <RawEvidence value={reason.detail} maxChars={800} />
                         ) : (
                           <Value value={humanise(reason.code)} />
@@ -349,10 +387,10 @@ export function RunDetail(): JSX.Element {
             </PlateBody>
           </Plate>
 
-          {run.change_id ? (
+          {!mtu && run.change_id ? (
             <Plate>
               <PlateBody>
-                <Link to={`/operations/changes/${run.change_id}`}>
+                <Link to={changeUrl(run.change_id)}>
                   This run crossed the write boundary — see its change ›
                 </Link>
               </PlateBody>

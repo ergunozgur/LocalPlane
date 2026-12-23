@@ -584,14 +584,10 @@ def test_the_store_accepts_no_run_state_beyond_the_reachable_ones(drifted: Estat
 
 
 def test_the_operation_vocabulary_is_closed_and_every_member_is_named():
-    """Seven, of two kinds, and named rather than counted.
-
-    The Docker and systemd entries are *actions*, which is a different shape of change and
-    not another field to reconcile — see ``PlannedAction``. An eighth arriving without a
-    change that argued for it fails here.
-    """
+    """The internal profile plan is distinct from scalar reconciliation and actions."""
     assert [str(o) for o in OperationType] == [
         "network.interface.reconcile_mtu",
+        "network.profile.ipv4_static",
         "docker.container.start",
         "docker.container.stop",
         "docker.container.restart",
@@ -799,9 +795,8 @@ def test_a_drifted_mtu_produces_the_before_the_desired_and_the_expected_after(dr
 def test_the_target_comes_from_the_retained_intent_and_not_from_the_caller(drifted: Estate):
     """Revise the intent and the plan follows it. There is no other way to move it.
 
-    ``RunService.create`` takes an operation and an object and nothing else: there is no
-    parameter a desired value could arrive through, at any layer. An operator who wants
-    1300 revises the intent to 1300 and plans against the authoritative version.
+    The separate profile operation has a bound plan, not a way to set an MTU.
+    An operator who wants 9000 revises the intent and plans against that version.
     """
     first = drifted.plan("eth0")
     assert first.plan.change.desired == 1500
@@ -815,11 +810,18 @@ def test_the_target_comes_from_the_retained_intent_and_not_from_the_caller(drift
     assert second.plan.change.current == 1400
 
     import inspect
+    from typing import get_type_hints
 
-    parameters = set(inspect.signature(drifted.runs.create).parameters)
+    from localplane.backend.domain.profile import PlannedProfile
+
+    signature = inspect.signature(drifted.runs.create)
+    parameters = set(signature.parameters)
     assert parameters == {
-        "operation", "record", "management_path", "systemd_lifecycle_context"
+        "operation", "record", "management_path", "systemd_lifecycle_context", "profile"
     }
+    assert signature.parameters["profile"].kind is inspect.Parameter.KEYWORD_ONLY
+    assert signature.parameters["profile"].default is None
+    assert get_type_hints(drifted.runs.create)["profile"] == PlannedProfile | None
     assert not parameters & {"desired", "value", "unit_id", "verb", "command", "argv"}
 
 
@@ -1960,6 +1962,7 @@ def test_the_agent_names_everything_it_has_that_can_change_anything(drifted: Est
     assert {c["capability"] for c in listed if c["mutating"]} == {
         CAPABILITY_SET_MTU,
         "network.interface.mtu_guard",
+        "network.profile.ipv4_static",
         "docker.container.lifecycle",
         "systemd.service.lifecycle",
     }
@@ -1969,8 +1972,11 @@ def test_the_agent_names_everything_it_has_that_can_change_anything(drifted: Est
         "network.providers.observe",
         "network.route.observe",
         "network.connectivity.observe",
+        "network.radio.observe",
+        "network.neighbours.observe",
         CAPABILITY_SET_MTU,
         "network.interface.mtu_guard",
+        "network.profile.ipv4_static",
         "docker.containers.observe",
         "docker.container.lifecycle",
         "systemd.units.observe",
@@ -1978,11 +1984,17 @@ def test_the_agent_names_everything_it_has_that_can_change_anything(drifted: Est
         "systemd.service.lifecycle",
         "systemd.service.lifecycle_context.observe",
         "storage.filesystems.observe",
+        "system.clock.observe",
+        "system.kernel.observe",
+        "system.packages.observe",
     }
     by_name = {c["capability"]: c for c in listed}
     assert by_name[CAPABILITY_SET_MTU]["status"] == "unavailable"
     assert set(hello["agent"]["methods"]) == {
         "storage.observe_filesystems",
+        "system.observe_clock",
+        "system.observe_kernel",
+        "system.observe_packages",
         "agent.hello",
         "capabilities.list",
         "host.identify",
@@ -1990,6 +2002,8 @@ def test_the_agent_names_everything_it_has_that_can_change_anything(drifted: Est
         "network.observe_providers",
         "network.observe_route",
         "network.connectivity_observe",
+        "network.radio_observe",
+        "network.neighbours_observe",
         "network.connectivity_route",
         "network.diagnostic_dns",
         "network.diagnostic_tcp",
@@ -1999,6 +2013,7 @@ def test_the_agent_names_everything_it_has_that_can_change_anything(drifted: Est
         "docker.observe_containers",
         "docker.container_logs",
         "docker.container_stats",
+        "docker.workload_evidence",
         "docker.container_lifecycle",
         "systemd.observe_units",
         "systemd.observe_unit",
@@ -2652,6 +2667,7 @@ def _seed_a_published_plan(database) -> None:
     columns = [r["name"] for r in database.query("PRAGMA table_info(run_previews)")]
     values: dict[str, Any] = {
         "preview_id": "prv_legacy", "preview_digest": "sha256:legacy", "digest_version": 1,
+        "profile_plan": None,
         "operation": "network.interface.reconcile_mtu",
         "field": "mtu", "value_type": "integer", "current_value": 1400, "desired_value": 1500,
         "intent_id": "i", "intent_version": 1, "intent_capability": "network.observe",

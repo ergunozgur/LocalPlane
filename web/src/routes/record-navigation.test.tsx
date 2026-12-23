@@ -45,7 +45,7 @@ function renderAt(path: string): void {
 function specialRun(): Run {
   const run = structuredClone(fixture) as unknown as Run;
   run.run_id = SPECIAL_ID;
-  run.object_id = 'obj_unit';
+  run.object_id = run.preview.what.object_id = 'obj_unit';
   run.object_name = 'ModemManager.service';
   run.operation = 'systemd.service.restart';
   return run;

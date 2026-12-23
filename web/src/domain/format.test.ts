@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { expect, it, describe } from 'vitest';
 import { addressLifetimeState, formatAddressLifetime } from './format';
 

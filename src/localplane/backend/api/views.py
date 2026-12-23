@@ -482,6 +482,7 @@ def container_stats_view(object_id: str, stats: dict[str, Any]) -> schemas.Conta
                 "cpu_percent",
                 "online_cpus",
                 "memory_usage_bytes",
+                "memory_cache_field",
                 "memory_usage_raw_bytes",
                 "memory_limit_bytes",
                 "memory_percent",
@@ -1167,6 +1168,8 @@ def _planned_change_view(plan: RunPlan, object_name: str) -> schemas.PlannedChan
     """
     common = {"object_id": plan.object_id, "object_name": object_name,
               "expected_after": plan.change.expected_after}
+    if plan.operation == "network.profile.ipv4_static":
+        return schemas.PlannedChange(**common, kind="profile")
     if isinstance(plan.change, PlannedAction):
         return schemas.PlannedChange(
             **common,
@@ -1508,7 +1511,26 @@ def run_event_view(record: RunEventRecord) -> schemas.RunEventView:
 #: What a recovery-required Change has *not* established, by the reason it could not.
 #: Written out rather than generated, because "we do not know whether our write landed" and
 #: "we do not know whether our restoration landed" send an operator to different places.
+_PROFILE_UNKNOWN = {
+    "guard_unreachable": [
+        "whether NetworkManager kept or restored the settings and whether this device is reachable",
+    ],
+    "apply_write_unknown": [
+        "whether the save reached NetworkManager",
+        "what was applied at interruption and whether the checkpoint restored both layers",
+    ],
+    "apply_interrupted_after_write": [
+        "the final applied settings and whether the checkpoint restored both layers",
+    ],
+    "rollback_not_dispatched": ["whether the checkpoint expired and what each settings layer now holds"],
+    "rollback_verification_failed": [
+        "whether both settings layers were restored with fresh versions and unchanged unrelated settings",
+    ],
+}
 _UNKNOWN_BY_REASON: dict[str, list[str]] = {
+    "profile_unproven": [
+        "whether saved and applied settings agree and the device checkpoint still protects this profile",
+    ],
     "apply_write_unknown": [
         "whether LocalPlane's write reached the host",
         "what the host held when the process was interrupted",
@@ -1687,6 +1709,10 @@ def change_view(
         reason=record.recovery_reason,
         object_write_locked=write_locked,
     )
+    reason = record.recovery_reason or ""
+    unknown = _UNKNOWN_BY_REASON.get(reason, [])
+    if record.change_kind == "profile":
+        unknown = _PROFILE_UNKNOWN.get(reason, unknown)
     return schemas.Change(
         change_id=record.change_id,
         run_id=record.run_id,
@@ -1769,7 +1795,7 @@ def change_view(
                     or record.verification_observation_id
                 ),
             },
-            unknown=_UNKNOWN_BY_REASON.get(record.recovery_reason or "", []),
+            unknown=unknown,
             object_write_locked=hold.object_write_locked,
             released_at=_parse(hold.released_at) if hold.released_at else None,
             released_by=("assess" if hold.released_by_attempt_id and any(
@@ -1792,7 +1818,7 @@ def change_view(
                     satisfied_at=_parse(authority.satisfied_at),
                 )
             ),
-            available_actions=([] if any(a.finished_at is None for a in attempts)
+            available_actions=([] if record.change_kind == "profile" or any(a.finished_at is None for a in attempts)
                                else _available_recovery_actions(hold, authority)),
         ),
         result=record.result,

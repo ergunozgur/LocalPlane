@@ -1262,7 +1262,7 @@ def test_no_runtime_systemd_mirror_table_exists(database):
         for row in database.query("SELECT name FROM sqlite_master WHERE type='table'")
     }
     assert not {"systemd_units", "systemd_state", "systemd_relationships"} & tables
-    assert max(row["version"] for row in database.query("SELECT version FROM schema_migrations")) == 16
+    assert max(row["version"] for row in database.query("SELECT version FROM schema_migrations")) == 21
 
 
 def test_inventory_default_bound_is_not_accidentally_unbounded():

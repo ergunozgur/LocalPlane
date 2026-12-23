@@ -1,0 +1,29 @@
+.body { font-size: 12px; overflow-wrap: anywhere; }
+.ranks { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 21rem), 1fr)); gap: 16px; }
+.ranks h3 span { color: var(--dim); font: 11px var(--sans); }
+.body :is(ol, ul) { margin: 6px 0; padding: 0; list-style: none; }
+.body li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  padding: 6px 0;
+  border-top: 1px solid var(--rule2);
+}
+.ranks li > span { font-family: var(--mono); text-align: right; }
+.body summary { padding: 6px 0; color: var(--dim); cursor: pointer; }
+.actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.observe, .actions button, .mount {
+  padding: 4px 8px;
+  background: transparent;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-sm);
+  font-size: 12px;
+  cursor: pointer;
+}
+.mount { text-align: left; min-width: 0; border-color: transparent; }
+.mount bdi { font-family: var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.mount span { display: block; color: var(--dim); font-size: 11px; }
+.mount[aria-pressed='true'] { border-color: var(--accent); }
+.observe:hover, .actions button:hover, .mount:hover { background: var(--raised); }
+.observe:disabled, .actions button:disabled, .mount:disabled { color: var(--dim); cursor: wait; }

@@ -64,6 +64,11 @@ either side allocate without bound.
 
 UNCORRELATED_REQUEST_ID: Final = ipc.UNCORRELATED_REQUEST_ID
 
+# Includes fork, collection and pipe delivery. Leave room for the clock's
+# 1.8 s bus budget and for bounded local package index decompression/parsing.
+SYSTEM_OBSERVATION_SECONDS: Final = 8.0
+SYSTEM_OUTPUT_BYTES: Final = 256 * 1024
+
 
 class Method(StrEnum):
     """Every operation the agent will answer. Exactly three of them write."""
@@ -72,10 +77,15 @@ class Method(StrEnum):
     HOST_IDENTIFY = "host.identify"
     CAPABILITIES_LIST = "capabilities.list"
     STORAGE_OBSERVE_FILESYSTEMS = "storage.observe_filesystems"
+    SYSTEM_OBSERVE_CLOCK = "system.observe_clock"
+    SYSTEM_OBSERVE_KERNEL = "system.observe_kernel"
+    SYSTEM_OBSERVE_PACKAGES = "system.observe_packages"
     NETWORK_OBSERVE_INTERFACES = "network.observe_interfaces"
     NETWORK_OBSERVE_PROVIDERS = "network.observe_providers"
     NETWORK_OBSERVE_ROUTE = "network.observe_route"
     NETWORK_CONNECTIVITY_OBSERVE = "network.connectivity_observe"
+    NETWORK_RADIO_OBSERVE = "network.radio_observe"
+    NETWORK_NEIGHBOURS = "network.neighbours_observe"
     NETWORK_CONNECTIVITY_ROUTE = "network.connectivity_route"
     NETWORK_DIAGNOSTIC_DNS = "network.diagnostic_dns"
     NETWORK_DIAGNOSTIC_TCP = "network.diagnostic_tcp"
@@ -88,6 +98,7 @@ class Method(StrEnum):
     DOCKER_OBSERVE_CONTAINERS = "docker.observe_containers"
     DOCKER_CONTAINER_LOGS = "docker.container_logs"
     DOCKER_CONTAINER_STATS = "docker.container_stats"
+    DOCKER_WORKLOAD_EVIDENCE = "docker.workload_evidence"
     DOCKER_CONTAINER_LIFECYCLE = "docker.container_lifecycle"
     SYSTEMD_OBSERVE_UNITS = "systemd.observe_units"
     SYSTEMD_OBSERVE_UNIT = "systemd.observe_unit"
@@ -195,6 +206,7 @@ class ErrorCode(StrEnum):
     INTERNAL_ERROR = ipc.INTERNAL_ERROR
     AGENT_UNAVAILABLE = "agent_unavailable"
     TIMEOUT = "timeout"
+    SYSTEM_BUSY = "system_busy"
 
 
 class ProtocolError(ipc.LineProtocolError):
@@ -208,6 +220,9 @@ CODEC: Final = ipc.Codec(
     version=PROTOCOL_VERSION,
     max_message_bytes=MAX_MESSAGE_BYTES,
     methods=METHODS,
+    empty_object_methods=frozenset({
+        Method.SYSTEM_OBSERVE_CLOCK, Method.SYSTEM_OBSERVE_KERNEL, Method.SYSTEM_OBSERVE_PACKAGES,
+    }),
     error_type=ProtocolError,
     codes=ErrorCode,
 )

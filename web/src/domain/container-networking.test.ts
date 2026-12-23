@@ -52,8 +52,8 @@ describe('container networking facts', () => {
   it('makes empty records contextual without claiming absent connectivity', () => {
     expect(networkModeContext('host')).toContain('host network namespace');
     expect(networkModeContext('none')).toContain('no network attachment');
-    expect(networkModeContext('container')).toContain('Shares another container');
-    expect(networkModeContext('container:abc')).toContain('Shares another container');
+    expect(networkModeContext('container')).toContain('Current sharing is unverified');
+    expect(networkModeContext('container:abc')).toContain('Shared loopback');
     expect(networkModeContext('unusual-mode')).toContain('Docker-reported facts');
     expect(networkModeContext(null)).toBe('Network mode was not reported.');
     expect(emptyAttachmentsContext('host')).toContain('does not establish connectivity');

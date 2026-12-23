@@ -151,7 +151,7 @@ export function ConnectivityResult({ selectedInterface, value, attempt }: {
         <div role="status" aria-live="polite" aria-atomic="true">
           {attempt?.pending ? <p className={styles.state}>New action pending · {attempt.pending}. The last completed result below is previous evidence, not this attempt’s outcome.</p> : null}
           {attempt?.error ? <p className={styles.warning}>Latest request failed · {attempt.error}. The last completed result below has not been refreshed by this failure.</p> : null}
-          {value.state === 'idle' ? <p className={styles.note}>No action has been requested. Opening this tab sends no diagnostic packets.</p> : null}
+          {value.state === 'idle' ? <p className={styles.note}>No action has been requested or the result was cleared. Opening this tab sends no diagnostic packets.</p> : null}
           {value.state === 'pending' ? <p className={styles.state}>Waiting for result · {value.target}</p> : null}
           {value.state === 'error' ? <p className={styles.warning}>Request failed · {value.detail}</p> : null}
           {result ? <><p className={styles.note}>Earlier result · last completed destination action · {result.completedAt ?? 'completion time unknown'}. The target below is the submitted target, not necessarily the current selection.</p><p className={styles.state}>{result.kind === 'route' ? 'Route lookup' : result.kind === 'dns' ? 'DNS lookup' : 'TCP handshake'} · {result.outcome}</p></> : null}

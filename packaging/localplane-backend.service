@@ -6,6 +6,7 @@ After=@UNIT_PREFIX@-agent.service
 Type=simple
 User=@SERVICE_USER@
 Group=@SERVICE_GROUP@
+Environment=SQLITE_TMPDIR=@RUNTIME_ROOT@
 EnvironmentFile=@CONFIG_ROOT@/environment
 ExecStart=@RELEASE_ROOT@/bin/localplane-backend
 RuntimeDirectory=@RUNTIME_NAME@

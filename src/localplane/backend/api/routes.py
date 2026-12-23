@@ -43,8 +43,8 @@ not when a plan is published, not when it is confirmed, and not when a checkpoin
 because none of those can have moved anything about the host. ``GET /changes`` and
 ``GET /changes/{id}`` read that history and write nothing.
 
-``apply`` is the only endpoint here that can change the host, it takes **no request body**,
-and there is no parameter anywhere on its path for a value, an interface, a command, an
+Apply and recovery retry can write, including their browser-only operator variants.
+There is no parameter anywhere on these paths for a value, an interface, a command, an
 argv, a provider or a shell. There is deliberately no ``/execute``, no
 ``/operations/{name}/execute``, no ``/rollback``, no terminal and no passthrough to the
 privileged helper: an attempt to reach any of them fails the only way it can, with a 404.
@@ -52,12 +52,15 @@ privileged helper: an attempt to reach any of them fails the only way it can, wi
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 import json
+import re
 from functools import wraps
-from typing import Annotated
+from typing import Annotated, Callable, Literal, TypeVar
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, Security
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request, Response, Security
+from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from pydantic import ValidationError
 
@@ -65,7 +68,13 @@ from localplane import __version__
 from localplane.backend.agent_client import AgentError
 from localplane.backend.systemd_journal import read_journal
 from localplane.backend.api.storage_schemas import StorageObservation, StorageReadRequest
-from localplane.backend.api import schemas, views
+from localplane.backend.api.system_clock import ClockReport
+from localplane.backend.api.system_kernel import KernelReport
+from localplane.backend.api.system_packages import PackageReport
+from localplane.backend.api.workload_schemas import CapacityRequest, PressureRequest, WorkloadEvidence
+from localplane.protocol.workload import selection_digest
+from localplane.backend.api import history, schemas, traffic, views
+from localplane.backend.api.startup_audit import StartupAudit, startup_audit
 from localplane.backend.api.systemd_references import inventory_sources
 from localplane.backend.api.transport import request_connection_of, transport_of
 from localplane.backend.auth import (
@@ -78,8 +87,11 @@ from localplane.backend.auth import (
     require_master_bearer,
 )
 from localplane.backend.context import AppContext
-from localplane.backend.db.repositories import ChangeRecord, ObjectRecord
+from localplane.backend.db.repositories import (
+    ChangeRecord, IncompatibleInventory, InvalidMembership, ObjectRecord, RunRecord,
+)
 from localplane.backend.domain.identity import (
+    identify_container,
     OBJECT_KIND_DOCKER_CONTAINER,
     OBJECT_KIND_NETWORK_INTERFACE,
     OBJECT_KIND_SYSTEMD_UNIT,
@@ -90,9 +102,10 @@ from localplane.backend.domain.protection import (
     assess_resource_protection,
 )
 from localplane.backend.domain.provenance import derive_adoption_eligibility
-from localplane.backend.domain.runs import OperationType
+from localplane.backend.domain.changes import ChangeResult, MutationOutcome, VerificationOutcome
+from localplane.backend.domain.runs import OperationType, REACHABLE_RUN_STATES
 from localplane.backend.domain.systemd_lifecycle import SystemdServiceAction
-from localplane.backend.management import ManagementRefused, RevisionOutcome
+from localplane.backend.management import ManagementRefused, RevisionOutcome, TransitionOutcome
 from localplane.backend.runs import RunRefused
 from localplane.protocol.capabilities import (
     CAPABILITY_DOCKER_CONTAINERS_OBSERVE,
@@ -102,11 +115,19 @@ from localplane.protocol.capabilities import (
 from localplane.protocol.wire import (
     DOCKER_LOG_LINES_DEFAULT,
     DOCKER_LOG_LINES_MAX,
+    SYSTEM_OUTPUT_BYTES,
     ErrorCode,
 )
 from localplane.protocol.storage import OUTPUT_BYTES
 from localplane.backend.api import connectivity_schemas as connectivity
+from localplane.backend.api.profile_schemas import ProfileDraft, ProfilePlan
+from localplane.backend import profile_console, profile_plan
+from localplane.backend import profile_recovery
+from localplane.backend.operator_choice import RecoveryDecision
 from localplane.backend import connectivity as connectivity_service
+from localplane.backend import neighbours, radio
+from localplane.backend.api.neighbour_schemas import NeighbourObservation, NeighbourRequest
+from localplane.backend.api.radio_schemas import RadioObservation, RadioRequest
 from localplane.agent.diagnostics import DiagnosticLimiter
 from localplane.backend import diagnostics as diagnostic_service
 from localplane.backend.api.transport import request_connection_of
@@ -177,6 +198,74 @@ def _status_for(error: AgentError) -> int:
 
 def _context(request: Request) -> AppContext:
     return request.app.state.context
+
+
+def _system_error(status: int, code: str, message: str) -> HTTPException:
+    return HTTPException(status_code=status, detail={"code": code, "message": message, "detail": {}},
+                         headers={"Cache-Control": "no-store"})
+
+
+async def _no_system_inputs(request: Request, response: Response) -> None:
+    # Do not parse, echo, or buffer arbitrary input, including chunked bodies.
+    if request.scope["query_string"]:
+        raise _system_error(400, "invalid_params", "System observations accept no query string.")
+    try:
+        async with asyncio.timeout(1):
+            async for chunk in request.stream():
+                if chunk:
+                    raise _system_error(400, "invalid_params", "System observations accept no body.")
+    except TimeoutError:
+        raise _system_error(408, "timeout", "System request timed out.") from None
+    response.headers["Cache-Control"] = "no-store"
+
+
+_SystemReport = TypeVar("_SystemReport", ClockReport, KernelReport, PackageReport)
+_SYSTEM_RESPONSES = {status: {"model": schemas.ErrorResponse} for status in (400, 408, 502, 503, 504)}
+_SYSTEM_ERRORS = {
+    ErrorCode.SYSTEM_BUSY: (503, "System collector is busy. Retry after the current read exits."),
+    ErrorCode.TIMEOUT: (504, "System observation timed out."),
+    ErrorCode.UNSUPPORTED_METHOD: (503, "This agent does not support this System observation."),
+    ErrorCode.CAPABILITY_UNAVAILABLE: (503, "This System observation is unavailable."),
+    ErrorCode.AGENT_UNAVAILABLE: (503, "The agent is unavailable."),
+    ErrorCode.MAINTENANCE_ACTIVE: (503, "Maintenance is active."),
+    ErrorCode.UNAUTHORIZED_PEER: (502, "The agent refused access."),
+    ErrorCode.PROVIDER_ERROR: (502, "System collection failed."),
+}
+
+
+def _system_report(read: Callable[[], dict], model: type[_SystemReport]) -> _SystemReport:
+    try:
+        result = read()
+        if len(json.dumps(result, ensure_ascii=True, allow_nan=False)) > SYSTEM_OUTPUT_BYTES:
+            raise _system_error(502, "system_response_too_large", "System evidence exceeded its limit.")
+        return model.model_validate(result, strict=True)
+    except AgentError as exc:
+        # Only known codes and local messages. Agent errors can contain private
+        # paths, raw provider exceptions or the older agent's entire method list.
+        if exc.code in _SYSTEM_ERRORS:
+            status, message = _SYSTEM_ERRORS[exc.code]
+            raise _system_error(status, exc.code, message) from None
+        raise _system_error(502, "system_agent_error", "The agent could not return System evidence.") from None
+    except (ValueError, TypeError, RecursionError, OverflowError):
+        raise _system_error(502, "malformed_system_evidence", "Invalid System evidence.") from None
+
+
+@router.post("/system/clock/observe", response_model=ClockReport, tags=["system"],
+             dependencies=[Depends(_no_system_inputs)], responses=_SYSTEM_RESPONSES)
+def observe_system_clock(request: Request) -> ClockReport:
+    return _system_report(_context(request).client.observe_system_clock, ClockReport)
+
+
+@router.post("/system/kernel/observe", response_model=KernelReport, tags=["system"],
+             dependencies=[Depends(_no_system_inputs)], responses=_SYSTEM_RESPONSES)
+def observe_system_kernel(request: Request) -> KernelReport:
+    return _system_report(_context(request).client.observe_system_kernel, KernelReport)
+
+
+@router.post("/system/packages/observe", response_model=PackageReport, tags=["system"],
+             dependencies=[Depends(_no_system_inputs)], responses=_SYSTEM_RESPONSES)
+def observe_system_packages(request: Request) -> PackageReport:
+    return _system_report(_context(request).client.observe_system_packages, PackageReport)
 
 
 @router.post("/storage/filesystems/observe", response_model=StorageObservation, tags=["storage"])
@@ -758,6 +847,28 @@ def get_agent_capabilities(request: Request) -> schemas.Capabilities:
 # ------------------------------------------------------------------------------ network
 
 
+@router.post(
+    "/network/interfaces/{object_id}/neighbours", response_model=NeighbourObservation, tags=["network"],
+    responses={code: {"model": schemas.ErrorResponse} for code in (400, 404, 422)},
+)
+def observe_neighbours(object_id: str, request: Request, body: NeighbourRequest) -> NeighbourObservation:
+    """Read the selected physical interface's kernel cache once. No probing or storage."""
+    if request.query_params:
+        raise HTTPException(status_code=400, detail={"code": "invalid_params", "message": "Query parameters are not accepted.", "detail": {}})
+    context = _context(request)
+    return neighbours.observe(context, _require_interface(context, object_id), body.observation_id)
+
+
+@router.post("/network/interfaces/{object_id}/radio", response_model=RadioObservation, tags=["network"])
+def observe_radio(object_id: str, request: Request, response: Response, body: RadioRequest) -> RadioObservation:
+    """Read the selected physical interface once. No scan, probe, settings or retention."""
+    if request.query_params:
+        raise HTTPException(status_code=400, detail={"code": "invalid_params", "message": "Query parameters are not accepted.", "detail": {}})
+    response.headers["Cache-Control"] = "no-store"
+    context = _context(request)
+    return radio.observe(context, _require_interface(context, object_id), body.observation_id)
+
+
 def _connectivity_snapshot(object_id: str, request: Request) -> connectivity.ConnectivitySnapshot:
     if request.query_params:
         raise HTTPException(status_code=400, detail={"code": "invalid_params", "message": "Query parameters are not accepted.", "detail": {}})
@@ -770,6 +881,18 @@ def _connectivity_snapshot(object_id: str, request: Request) -> connectivity.Con
 def get_connectivity(object_id: str, request: Request) -> connectivity.ConnectivitySnapshot:
     """Read retained connectivity evidence only; never trigger a provider read."""
     return _connectivity_snapshot(object_id, request)
+
+
+@router.post("/network/interfaces/{object_id}/connectivity/profile/preview", response_model=ProfilePlan, tags=["network"])
+def preview_network_profile(object_id: str, request: Request, body: ProfileDraft) -> ProfilePlan:
+    """Compare one family against current stored evidence. No provider access, persistence or execution."""
+    snapshot = _connectivity_snapshot(object_id, request)
+    try:
+        return profile_plan.preview(snapshot.profile_editor, body)
+    except profile_plan.StaleEvidence as exc:
+        raise HTTPException(status_code=409, detail={"code": "stale_profile_evidence", "message": str(exc)}) from None
+    except profile_plan.InvalidDraft as exc:
+        raise HTTPException(status_code=422, detail={"code": "invalid_profile_draft", "message": str(exc)}) from None
 
 
 @router.post("/network/interfaces/{object_id}/connectivity/observations/refresh", response_model=connectivity.ConnectivitySnapshot, tags=["network"])
@@ -831,6 +954,21 @@ def connectivity_diagnostic(object_id: str, request: Request, body: connectivity
     connection = request_connection_of(request)
     additional = tuple(x for x in (connection.peer_ip, connection.local_ip) if x is not None) if connection.usable else ()
     return diagnostic_service.run(context, record, request.app.state.diagnostic_policy, body, admission, additional_addresses=additional)
+
+
+@router.get("/network/traffic", tags=["network"])
+def network_traffic(
+    request: Request, limit: int = Query(traffic.MAX_SWEEPS, ge=1, le=traffic.MAX_SWEEPS),
+) -> traffic.TrafficHistory:
+    """Stored network sweeps in insertion order within the last 512 saved sweeps, up to 1024 readings.
+
+    Byte counters are cumulative; unsafe integers are unknown. Only adjacent, matching
+    physical inventory samples are candidates for comparison. Boot continuity is unknown.
+    """
+    context = _context(request)
+    return traffic.stored_traffic(
+        context.database, _resolve_host_id(context), limit, context.settings.freshness_ttl_s,
+    )
 
 
 @router.get(
@@ -1032,6 +1170,8 @@ def refresh_network_observations(
         result = context.coordinator.refresh_network(names)
     except AgentError as exc:
         raise HTTPException(status_code=_status_for(exc), detail=exc.as_dict()) from exc
+    if names is None and result.status == "ok":
+        context.changes.refresh_operator_guards(result.host_id)
     return schemas.RefreshResult(
         sweep_id=result.sweep_id,
         host_id=result.host_id,
@@ -1063,6 +1203,17 @@ def _recorded_systemd_capability(
         None,
     )
     return views.capability_view(record) if record is not None else None
+
+
+@router.get(
+    "/systemd/startup-audit", response_model=StartupAudit, tags=["systemd"],
+    responses={code: {"model": schemas.ErrorResponse} for code in (404, 409)},
+)
+def get_startup_audit(
+    request: Request, limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
+) -> StartupAudit:
+    """Review recorded service startup settings without contacting the agent."""
+    return startup_audit(_context(request), limit, offset)
 
 
 @router.get("/systemd/units", response_model=schemas.SystemdUnitList, tags=["systemd"])
@@ -1336,6 +1487,72 @@ def read_container_logs(
     return views.container_logs_view(record.object_id, answer["logs"])
 
 
+def _selection_changed() -> HTTPException:
+    return HTTPException(409, detail={
+        "code": "selection_changed", "message": "The inventory selection changed. Refresh and select again.",
+    })
+
+
+@router.post(
+    "/docker/containers/{object_id}/evidence", tags=["docker"],
+    responses={
+        404: {"model": schemas.ErrorResponse, "description": "Container not found."},
+        408: {"model": schemas.ErrorResponse, "description": "Request body exceeded one second."},
+        409: {"model": schemas.ErrorResponse, "description": "selection_changed or workload_not_running."},
+        422: {"model": schemas.ErrorResponse, "description": "Invalid selection or request body."},
+        503: {"model": schemas.ErrorResponse, "description": "No verified agent response."},
+    },
+)
+def read_workload_evidence(
+    object_id: str, body: PressureRequest | CapacityRequest, request: Request,
+) -> WorkloadEvidence:
+    """Revalidate one inventory selection. No polling, history or management authority."""
+    context = _context(request)
+    record = _require_container(context, object_id)
+    observation = record.observation
+    identity = identify_container(record.host_id, record.identity_value)
+    if (identity.object_id != object_id or record.object_id != object_id
+            or record.identity_basis != str(identity.basis)
+            or not observation or observation.observation_id != body.observation_id
+            or observation.provider != "docker"
+            or observation.capability != CAPABILITY_DOCKER_CONTAINERS_OBSERVE
+            or observation.facts.get("container_id") != record.identity_value):
+        raise _selection_changed()
+    facts = observation.facts
+    if (facts.get("state") != "running" or facts.get("running") is not True
+            or facts.get("paused") is not False or facts.get("restarting") is not False):
+        raise HTTPException(409, detail={
+            "code": "workload_not_running",
+            "message": "The selected inventory observation does not show a running, unpaused workload.",
+        })
+    index = body.mount_index if isinstance(body, CapacityRequest) else None
+    if index is not None and (index >= len(facts["mounts"]) or facts["mounts"][index]["type"] != "bind"):
+        raise HTTPException(422)
+    digest = selection_digest(facts, index)
+    try:
+        answer = context.client.workload_evidence(record.host_id, record.identity_value, digest, index)
+        if (answer["host_id"] != record.host_id or answer["container_id"] != record.identity_value
+                or answer["selection"] != digest or answer["mount_index"] != index):
+            raise ValueError()
+        evidence = WorkloadEvidence(
+            object_id=object_id, host_id=record.host_id, container_id=record.identity_value,
+            inventory_observation_id=body.observation_id, section=body.section, mount_index=index,
+            method=("direct_engine.pidfd.cgroup2" if index is None
+                    else "direct_engine.pidfd.mountinfo.fstatvfs"),
+            **answer["evidence"],
+        )
+        if evidence.identity and (evidence.identity.pid != facts["pid"]
+                                  or evidence.identity.started_at != facts["started_at"]):
+            raise ValueError()
+        if evidence.capacity and evidence.capacity.destination != facts["mounts"][index]["destination"]:
+            raise ValueError()
+    except (AgentError, TypeError, KeyError, ValueError):
+        raise HTTPException(503) from None
+    if _require_container(context, object_id).observation != observation:
+        raise _selection_changed()
+    return evidence
+
+
 @router.post(
     "/docker/containers/{object_id}/stats",
     response_model=schemas.ContainerStats,
@@ -1499,6 +1716,69 @@ def list_sweeps(
     )
 
 
+def _check_comparison_query(request: Request) -> None:
+    """Reject ambiguous selections and filters before validation can echo input."""
+    params = request.query_params
+    limit = params.get("limit", "50")
+    if (
+        set(params) not in ({"left", "right"}, {"left", "right", "limit"})
+        or len(params.multi_items()) != len(params)
+        or params["left"] == params["right"]
+        or not all(re.fullmatch(r"sweep_[0-9a-f]{32}", params[key]) for key in ("left", "right"))
+        or not re.fullmatch(r"[1-9][0-9]{0,2}", limit)
+        or int(limit) > 200
+    ):
+        raise HTTPException(422, detail={
+            "code": "invalid_comparison",
+            "message": "Supply two distinct sweep IDs and an optional limit of 1–200.",
+        })
+
+
+@router.get(
+    "/observations/sweeps/compare",
+    response_model=schemas.ContainerSweepComparison,
+    tags=["observations"],
+    dependencies=[Depends(_check_comparison_query)],
+    responses={code: {"model": schemas.ErrorResponse} for code in (404, 409, 422)},
+)
+def compare_container_sweeps(
+    request: Request,
+    left: str = Query(description="First saved Docker inventory sweep ID."),
+    right: str = Query(description="Second, distinct saved Docker inventory sweep ID."),
+    limit: int = Query(default=50, ge=1, le=200, description="Maximum IDs per side."),
+) -> schemas.ContainerSweepComparison:
+    """Compare recorded Docker object IDs, not lifecycle events or current state.
+
+    Left and right follow the request, not time order. Counts precede truncation.
+    """
+    ingestor = _context(request).ingestor
+    host = ingestor.hosts.most_recent()
+    try:
+        pair = ingestor.sweeps.container_memberships(host.host_id, left, right) if host else None
+    except IncompatibleInventory:
+        raise HTTPException(409, detail={
+            "code": "incompatible_inventory",
+            "message": "Select two successful, gap-free Docker inventories of the same known provider version.",
+        }) from None
+    except InvalidMembership:
+        raise HTTPException(409, detail={
+            "code": "invalid_inventory_membership",
+            "message": "Saved membership records are incomplete or inconsistent.",
+        }) from None
+    if pair is None:
+        raise HTTPException(404, detail={
+            "code": "sweep_not_found", "message": "Both sweeps must exist on this host.",
+        })
+    first, second = pair
+    left_only, right_only = sorted(first - second), sorted(second - first)
+    return schemas.ContainerSweepComparison(
+        coverage="observed_ids_only", left_sweep_id=left, right_sweep_id=right,
+        left_only=left_only[:limit], right_only=right_only[:limit],
+        left_only_count=len(left_only), right_only_count=len(right_only),
+        shared_count=len(first & second), truncated=max(len(left_only), len(right_only)) > limit,
+    )
+
+
 # --------------------------------------------------------------------------- management
 
 # Adopt and release are the only two POSTs here that change LocalPlane's stance towards an
@@ -1524,9 +1804,7 @@ _REFUSAL_STATUS: dict[str, int] = {
     "intent_revision_conflict": 409,
     "intent_schema_unsupported": 409,
     "observation_source_incompatible": 409,
-    # Ownership refusals. Distinct codes because the remedies differ: an object Docker
-    # runs will never be adoptable by this build, while conflicting claims mean two
-    # systems disagree and somebody has to look.
+    # Ordinary management routes retain their ownership refusals.
     "externally_configured": 409,
     "externally_created": 409,
     "conflicting_ownership_claims": 409,
@@ -1626,6 +1904,10 @@ def adopt_network_interface(object_id: str, request: Request) -> schemas.Transit
         outcome = context.management.adopt(record)
     except ManagementRefused as exc:
         raise _refused(exc) from exc
+    return _adopt_result(outcome)
+
+
+def _adopt_result(outcome: TransitionOutcome) -> schemas.TransitionResult:
     return schemas.TransitionResult(
         transition=outcome.transition,
         object_id=outcome.object_id,
@@ -1674,11 +1956,14 @@ def release_network_interface(object_id: str, request: Request) -> schemas.Trans
     """
     context = _context(request)
     record = _require_interface(context, object_id)
-    open_before = [f.finding_id for f in context.management.findings.open_for_object(object_id)]
     try:
         outcome = context.management.release(record)
     except ManagementRefused as exc:
         raise _refused(exc) from exc
+    return _release_result(outcome)
+
+
+def _release_result(outcome: TransitionOutcome) -> schemas.TransitionResult:
     return schemas.TransitionResult(
         transition=outcome.transition,
         object_id=outcome.object_id,
@@ -1692,7 +1977,7 @@ def release_network_interface(object_id: str, request: Request) -> schemas.Trans
         occurred_at=datetime.fromisoformat(outcome.occurred_at),
         intent=views.intent_view(outcome.intent, None),
         reconciliation=None,
-        findings_resolved=open_before,
+        findings_resolved=list(outcome.findings_resolved),
     )
 
 
@@ -2137,24 +2422,20 @@ def create_run(body: schemas.CreateRunRequest, request: Request) -> schemas.Run:
 
     The preview answers seven questions as precisely as current truth allows: what would
     change, why, how it would run, what evidence it rests on, what it risks, what would have
-    to be verified afterwards and what could be recovered. Where LocalPlane does not know,
-    it says `unknown` — most importantly about whether this interface carries the path the
-    operator is reaching it over, which nothing in the current observation model can prove
-    and which is therefore never guessed.
+    to be verified afterwards and what could be recovered. LocalPlane checks the accepted
+    connection against route and interface evidence. If it cannot establish whether an
+    interface carries this request, the relation stays `unknown`.
 
     **A preview can exist while execution is blocked, and that is the useful case.** An
     interface Docker configures still gets a plan saying "MTU 1400 → 1500", with the
     ownership conflict listed as a blocker. Refusing to describe it would be less
     informative and no safer.
 
-    Planning is refused, with nothing written, when there is no honest plan to make: the
-    object is not managed, its active intent does not control the field, nobody has
-    observed it recently enough, the current value cannot be read — or the runtime already
-    carries the intended value, which is a truthful no-op rather than a plan that would
-    change nothing.
-
-    The desired value is never taken from this request. It comes from the retained intent,
-    and an operator who wants a different one revises the intent first.
+    MTU reconciliation requires a managed interface, active intent controlling MTU
+    and a current readable value that differs from that intent. Revise intent first
+    to change the goal. Docker and systemd lifecycle actions instead name a verb and
+    target. Ethernet IPv4 profile plans use the separate `connectivity/profile/plan`
+    route, not this endpoint.
     """
     context = _context(request)
     operation = OperationType(body.operation.type)
@@ -2193,6 +2474,38 @@ def create_run(body: schemas.CreateRunRequest, request: Request) -> schemas.Run:
         object_name=names.get(outcome.run.object_id, outcome.run.object_id),
         definition=context.runs.definition(outcome.plan.operation),
         note=_RUN_PLANNED_NOTE,
+    )
+
+
+@router.get("/history/runs", tags=["runs"])
+def run_history(
+    request: Request,
+    domain: history.Domain | None = None,
+    risk: history.Risk | None = None,
+    state: str | None = Query(default=None, pattern=f"^({'|'.join(REACHABLE_RUN_STATES)})$"),
+    limit: int = Query(default=100, ge=1, le=100),
+) -> history.RunHistory:
+    """Stored Runs, newest matches first. Risk is from the published preview, not a replan."""
+    context = _context(request)
+    return history.runs(context.database, _resolve_host_id(context), domain, risk, state, limit)
+
+
+@router.get("/history/changes", tags=["changes"])
+def change_history(
+    request: Request,
+    domain: history.Domain | None = None,
+    risk: history.Risk | None = None,
+    result: ChangeResult | None = None,
+    recovery: Literal["not_required", "unresolved", "resolved"] | None = None,
+    mutation: MutationOutcome | None = None,
+    verification: VerificationOutcome | None = None,
+    limit: int = Query(default=100, ge=1, le=100),
+) -> history.ChangeHistory:
+    """Stored Changes, newest matches first. A released hold does not rewrite the result."""
+    context = _context(request)
+    return history.changes(
+        context.database, _resolve_host_id(context), domain, risk, result, recovery,
+        mutation, verification, limit,
     )
 
 
@@ -2421,44 +2734,32 @@ def grant_self_impact_override(
 
 @router.post("/runs/{run_id}/apply", response_model=schemas.Run, tags=["runs"])
 def apply_run(run_id: str, request: Request) -> schemas.Run:
-    """Execute this run's published plan. One of the two endpoints that can write.
+    """Execute this run's published plan using existing authority.
 
-    The other is `POST /changes/{id}/recovery/retry`, which re-attempts the end state of a
-    change that could not be settled. Both dispatch through the same executors, and neither
-    takes a request body.
+    **No request body.** The published Run fixes the target and the MTU goal or
+    lifecycle action. Browser decisions have separate session-only routes. This
+    endpoint cannot apply a NetworkManager profile.
 
-    **There is no request body, and that is the design.** Every authoritative value is
-    already named by the run: the object, the operation, the intent version, the field and
-    both ends of the change. There is no parameter here for an MTU, a desired value, an
-    interface, an object id, a command, an argv, an executable, a provider, a shell, a
-    patch or a field set — not because they are validated away, but because there is
-    nothing to name them to. An operator who wants a different value revises the intent and
-    plans a new run.
+    Apply takes a durable write lock, rechecks the published plan against current
+    evidence and consumes the required confirmation and any required self-impact
+    override. A stale plan needs a new Run. A Change records entry into the write
+    path before dispatch, not proof of a write.
 
-    **Everything is re-proved for this request before anything is armed.** The object is
-    re-read, the published preview must itself say execution was available and this plan
-    eligible, its validity is re-derived under *this* request's management-path evidence,
-    and every execution gate — ownership, protection, capability, and that the target is
-    proven **not** to be the path this request arrived over — is checked again against
-    current truth. Nothing is silently replanned: the remedy for a stale run is a new run.
+    **MTU reconciliation.** An unguarded plan requires the target to be proven off
+    this request's management path. A guarded plan requires it to be proven on that
+    path. Unknown satisfies neither. Apply checkpoints the previous MTU before the
+    write and arms any required connection guard. Failed verification can trigger
+    restoration. A verified but guarded change still needs Keep over the changed
+    path. Guard expiry alone does not establish restoration.
 
-    **A second concurrent apply against the same object and field is refused**, with a typed
-    conflict, by a durable lock in the database rather than a mutex in one process.
+    **Docker and systemd lifecycle.** These actions check the provider target and
+    operation-specific protection, not an interface's off-path relation. There is
+    no rollback checkpoint, automatic inverse or Keep. An uncertain dispatch or a
+    write whose result cannot be verified requires recovery, not an automatic retry.
 
-    **The order after that is the safety argument.** The confirmation is consumed
-    atomically; a checkpoint holding the value to restore is written and committed *before*
-    anything else can be; only then does a Change come into existence; and only then is the
-    mutation dispatched. A checkpoint that cannot be written ends the run `failed` with no
-    Change, because nothing about the host could have moved.
-
-    **What comes back is what is known.** `change.mutation.outcome` is `not_written`,
-    `written` or `write_unknown`, and the third is never converted into either of the others
-    by reading the value back — that answers what the host holds now, which is a different
-    question from whether this write occurred. A `written` mutation is verified by a fresh
-    observation through the ordinary path before the run can succeed, and a verification
-    that cannot prove the intended value sends the run to restoration. A restoration that
-    cannot be proven ends in `recovery_required`, which is a truthful ending rather than an
-    error, and holds this object's write lock until somebody looks.
+    Inspect the Run and Change after a lost response. Fresh readback can verify
+    state but cannot turn `write_unknown` into proof of dispatch. A Change ending
+    in `recovery_required` retains its write lock until the hold is resolved.
     """
     context = _context(request)
     run = _require_run(context, run_id)
@@ -2479,32 +2780,25 @@ def apply_run(run_id: str, request: Request) -> schemas.Run:
 def keep_guarded_run(
     run_id: str, body: schemas.KeepGuardedRunRequest, request: Request
 ) -> schemas.Run:
-    """Keep a guarded change, by proving over the changed object that you are still here.
+    """Keep a guarded MTU change over the changed interface.
 
-    **The proof is this request.** A guarded change is one made to the object carrying the
-    operator's own management path, and nothing LocalPlane can read from the host settles
-    whether that path survived it — the value comes back perfectly over a link nobody can
-    talk to. What settles it is a request that *arrived*, whose own transport re-establishes
-    the management path by the same two-source rule the path is always proven by and
-    resolves it to the very object that was changed. That evidence travels over the path
-    under test, which is what makes it a proof.
+    NetworkManager profile decisions use `profile-keep` instead.
 
-    So a request that cannot prove it can never keep the change — not because it is refused
-    a permission, but because the one thing it would have to establish is the one thing it
-    has failed to establish. It is refused with `guard_connection_not_proved` and the guard
-    goes on holding.
+    **The proof is this request.** LocalPlane assesses the incoming transport
+    against persisted evidence to establish whether this request arrived over
+    the changed interface. A new observation after the write is not required.
+    Without path proof, LocalPlane asks for status instead of releasing the guard.
+    If the guard is still holding, Keep fails with `guard_connection_not_proved`.
 
     **This endpoint cannot write to the host**, and there is no parameter through which it
     could. The only body field is a statement of intent; it names no object, no value, no
     interface, no route, no command and no deadline. What it can do is *prevent* a write:
     releasing the guard is what stops the reversal that would otherwise happen.
 
-    **Doing nothing is a decision, and it is the safe one.** If the window passes with no
-    such proof, the agent on the host dispatches the reversal on its own — without this
-    process, without this connection and without being asked again. Calling this afterwards
-    does not undo that; it collects what the guard did, reads the target back, and ends the
-    run truthfully: `rolled_back` where a reading proves the previous value is back,
-    `recovery_required` where nothing does.
+    Without Keep the agent attempts reversal independently. A late request can
+    still disarm a holding guard if it proves the path, or collect the outcome
+    if the guard already acted. Only readback can establish `rolled_back`.
+    Elapsed time alone proves neither reversal nor restored access.
     """
     context = _context(request)
     run = _require_run(context, run_id)
@@ -2522,17 +2816,9 @@ def keep_guarded_run(
 def cancel_run(run_id: str, request: Request) -> schemas.Run:
     """Cancel a Run before the write boundary.
 
-    The easy cancellation, and the only one that exists: nothing has been written, so
-    nothing has to be put back. **No Change is created** — LocalPlane's first invariant is that a
-    cancelled run carries no change record, and here there is not even a table one could
-    live in. The host is untouched, the retained intent is untouched, reconciliation and
-    findings are untouched, and the published preview remains inspectable as the history it
-    is.
-
-    This says nothing about cancelling an execution. Cancelling during an apply means the
-    effect of the interrupted step is unknown and the run goes to recovery; cancelling
-    during a rollback is not a rollback. Neither is designed here, and neither is
-    reachable — there is no state to interrupt.
+    Cancellation is available only in `preview` or `awaiting_confirmation` before
+    execution takes over. It preserves the published preview and creates no Change.
+    It cannot interrupt Apply, verification or rollback.
     """
     context = _context(request)
     run = _require_run(context, run_id)
@@ -2847,3 +3133,278 @@ def resolve_change_recovery(
     except RunRefused as exc:
         raise _refused(exc) from exc
     return _change_response(context, _require_change(context, change_id))
+
+
+# Browser decisions use the same session and Origin boundary as logout, not the
+# general router's alternative Bearer authority. Keep synchronous write admission.
+def _decision_object(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate decision field")
+    return fields
+
+
+def _decision_error(message: str, *location: str) -> RequestValidationError:
+    # Keep wire-level checks in the same 422 contract as typed body/header errors.
+    return RequestValidationError([{"loc": location, "type": "value_error", "msg": message}])
+
+
+async def _operator_request(request: Request) -> None:
+    headers = request.headers
+    if request.scope["query_string"]:
+        raise _decision_error("A decision accepts no query parameters.", "query")
+    if len(headers.getlist("origin")) != 1:
+        raise _decision_error("Expected one Origin.", "header", "Origin")
+    if "if-recovery-confirmation" in headers:
+        raise _decision_error("Do not supply a grant.", "header", "If-Recovery-Confirmation")
+    if (len(headers.getlist("content-type")) != 1
+            or headers["content-type"].split(";")[0].strip().lower() != "application/json"):
+        raise _decision_error("Expected application/json.", "header", "Content-Type")
+    try:
+        # FastAPI has already cached the body. Its normal decoder silently keeps
+        # the last duplicate (including a second, conflicting accept_outcomes).
+        data = json.loads(await request.body(), object_pairs_hook=_decision_object)
+        json.dumps(data, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    except (ValueError, RecursionError):
+        raise _decision_error("Expected unambiguous JSON decision fields.", "body") from None
+
+
+_operator = APIRouter(
+    route_class=MaintenanceRoute,
+    dependencies=[Security(require_browser_session), Depends(_operator_request)],
+    responses={status: {"model": schemas.ErrorResponse} for status in (400, 401, 403, 404, 409, 503)},
+)
+
+
+@_operator.post("/network/interfaces/{object_id}/operator-intent", tags=["management"])
+def operator_interface_intent(
+    object_id: str,
+    body: Annotated[
+        schemas.OperatorAdoptRequest | schemas.OperatorReleaseIntentRequest
+        | schemas.OperatorReviseRequest | schemas.OperatorAdoptRuntimeRequest,
+        Body(discriminator="kind"),
+    ],
+    request: Request,
+) -> schemas.TransitionResult | schemas.IntentRevisionResult:
+    """Record one browser decision despite ownership risk. No host write or Run.
+
+    Adopt checks the next version against retained history, even after release.
+    Release retires only the named active version. New values require the exact
+    reviewed Linux inventory observation. Read history after a lost response.
+    """
+    context = _context(request)
+    record = _require_interface(context, object_id)
+    service = context.management
+    try:
+        if isinstance(body, schemas.OperatorAdoptRequest):
+            return _adopt_result(service.adopt(
+                record, reviewed=(body.observation_id, body.expected_next_version)
+            ))
+        if isinstance(body, schemas.OperatorReleaseIntentRequest):
+            return _release_result(service.release(
+                record, expected=(body.expected_intent_id, body.expected_version)
+            ))
+        if isinstance(body, schemas.OperatorReviseRequest):
+            outcome = service.revise_intent(
+                record, fields=body.fields, expected_intent_id=body.expected_intent_id,
+                expected_version=body.expected_version, reviewed_observation_id=body.observation_id,
+            )
+            return _revision_result(outcome, _REVISE_NOTE, outcome.management_state)
+        outcome = service.adopt_runtime_as_intent(
+            record, expected_intent_id=body.expected_intent_id, expected_version=body.expected_version,
+            reviewed_observation_id=body.observation_id,
+        )
+        return _revision_result(outcome, _ADOPT_RUNTIME_NOTE, outcome.management_state)
+    except ManagementRefused as exc:
+        raise _refused(exc) from exc
+
+
+def _require_operator_operation(operation: str) -> None:
+    if operation != OperationType.NETWORK_INTERFACE_RECONCILE_MTU and operation not in _SYSTEMD_ACTIONS:
+        raise RunRefused("unsupported_operation", "No interactive decision for this operation.")
+
+
+@_operator.post("/runs/{run_id}/operator-apply", response_model=schemas.Run, tags=["runs"])
+def operator_apply_run(
+    run_id: str, body: schemas.OperatorApplyRequest, request: Request,
+) -> schemas.Run:
+    """Decide and apply one reviewed MTU or systemd service preview in a browser session.
+
+    The decision is for this Run only. A guard may still reverse a write unless separately
+    kept. Read the Run after a lost response; do not resubmit the decision.
+    """
+    context = _context(request)
+    run = _require_run(context, run_id)
+    try:
+        _require_operator_operation(run.operation)
+        if body.preview_id != run.preview.preview_id:
+            raise RunRefused("confirmation_preview_mismatch", "The preview is not this Run's.")
+        if body.expected_preview_digest != run.preview.preview_digest:
+            raise RunRefused("preview_digest_mismatch", "The reviewed preview digest differs.")
+        management_path, _ = _management_path(context, request, run.host_id)
+        outcome = context.changes.operator_apply(
+            run, management_path,
+            preview_id=body.preview_id,
+            expected_preview_digest=body.expected_preview_digest,
+            systemd_lifecycle_context=_lifecycle_context_for(context, request, run, management_path),
+        )
+    except RunRefused as exc:
+        raise _refused(exc) from exc
+    return _run_response(
+        context, outcome.run,
+        "Check the Run, guard and any Change for evidence of a write and verification. "
+        "Accepting the outcomes does not establish success or Keep a guarded change.",
+        management_path,
+    )
+
+
+def _operator_revision(
+    request: Request, revision: Annotated[int, Header(alias="If-Recovery-Revision", ge=0)],
+) -> int:
+    values = request.headers.getlist("if-recovery-revision")
+    if len(values) != 1 or not re.fullmatch(r"[0-9]+", values[0]):
+        raise _decision_error("Expected one decimal revision.", "header", "If-Recovery-Revision")
+    return revision
+
+
+def _operator_change(
+    context: AppContext, change_id: str, reason: str, revision: int,
+) -> tuple[ChangeRecord, RunRecord]:
+    change = _require_change(context, change_id)
+    _require_operator_operation(change.operation)
+    run = _require_run(context, change.run_id)
+    if (run.operation != change.operation or run.host_id != change.host_id
+            or run.object_id != change.object_id or run.preview.preview_id != change.preview_id):
+        raise RunRefused("recovery_target_mismatch", "The Change no longer matches its Run.")
+    if reason != change.recovery_reason:
+        raise RunRefused("recovery_reason_mismatch", "The reviewed recovery reason differs.")
+    # Refuse stale decisions before collecting lifecycle evidence. The service
+    # must still compare the revision atomically when claiming the attempt.
+    if revision != context.changes.recovery_revision(change):
+        raise RunRefused("recovery_revision_mismatch", "Recovery state has changed.")
+    return change, run
+
+
+@_operator.post(
+    "/changes/{change_id}/recovery/operator-retry", response_model=schemas.Change, tags=["changes"],
+)
+def operator_retry_recovery(
+    change_id: str, body: schemas.OperatorRetryRequest, request: Request,
+    revision: Annotated[int, Depends(_operator_revision)],
+) -> schemas.Change:
+    """Check the original goal and permit one recovery attempt, not a rollback.
+
+    Requires a browser session. Read the Change after a lost response; never retry implicitly.
+    """
+    context = _context(request)
+    try:
+        change, run = _operator_change(context, change_id, body.expected_recovery_reason, revision)
+        management_path, _ = _management_path(context, request, change.host_id)
+        context.changes.operator_retry(
+            change, management_path,
+            recovery_revision=revision, expected_recovery_reason=body.expected_recovery_reason,
+            systemd_lifecycle_context=_lifecycle_context_for(context, request, run, management_path),
+        )
+    except RunRefused as exc:
+        raise _refused(exc) from exc
+    return _change_response(context, _require_change(context, change_id))
+
+
+@_operator.post(
+    "/changes/{change_id}/recovery/operator-release", response_model=schemas.Change, tags=["changes"],
+)
+def operator_release_recovery(
+    change_id: str, body: schemas.OperatorReleaseRequest, request: Request,
+    revision: Annotated[int, Depends(_operator_revision)],
+) -> schemas.Change:
+    """Release this exact hold in a browser session. No host write or claim of restoration."""
+    context = _context(request)
+    try:
+        change, _ = _operator_change(context, change_id, body.expected_recovery_reason, revision)
+        context.changes.operator_release(
+            change, recovery_revision=revision,
+            expected_recovery_reason=body.expected_recovery_reason, note=body.note,
+        )
+    except RunRefused as exc:
+        raise _refused(exc) from exc
+    return _change_response(context, _require_change(context, change_id))
+
+
+def _profile_action(action):
+    try:
+        return action()
+    except RunRefused as exc:
+        raise _refused(exc) from exc
+    except (ValueError, KeyError, TypeError, OSError, AgentError, RuntimeError):
+        # Never pass provider exceptions, raw settings or credentials to a client.
+        raise HTTPException(409, detail={"code": "profile_prerequisites_unproven",
+            "message": "Cannot confirm this profile, device, route, checkpoint or permission. "
+                       "Read the Run before taking further action."}) from None
+
+
+@_operator.post("/network/interfaces/{object_id}/connectivity/profile/plan", tags=["network"])
+def plan_profile(object_id: str, request: Request, body: ProfileDraft) -> profile_console.Status:
+    """Publish a checkpointed IPv4 Run for review. No host mutation."""
+    record = _require_interface(_context(request), object_id)
+    return _profile_action(lambda: profile_console.Console(request).plan(record, body))
+
+
+@session_router.get("/runs/{run_id}/profile-status", dependencies=[Security(require_browser_session)], tags=["runs"])
+def profile_status(run_id: str, request: Request, response: Response) -> profile_console.Status:
+    """Read the exact Run and Change. Neither probe the network nor dispatch an action."""
+    run = _require_run(_context(request), run_id)
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Connection"] = "close"
+    return _profile_action(lambda: profile_console.Console(request).status(run))
+
+
+@_operator.post("/runs/{run_id}/profile-apply", tags=["runs"])
+def apply_profile(run_id: str, body: profile_console.Decision, request: Request) -> profile_console.Status:
+    """Spend one decision on the reviewed Ethernet IPv4 preview and start the original 60 s checkpoint."""
+    run = _require_run(_context(request), run_id)
+    return _profile_action(lambda: profile_console.Console(request).decide(run, body))
+
+
+@_operator.post("/runs/{run_id}/profile-keep", tags=["runs"])
+def keep_profile(run_id: str, body: profile_console.Keep, request: Request) -> profile_console.Status:
+    """Destroy only this Change's verified checkpoint from a new affected-path connection."""
+    run = _require_run(_context(request), run_id)
+    return _profile_action(lambda: profile_console.Console(request).decide(run, body))
+
+
+def _profile_review(request, change_id, body, revision):
+    context = _context(request)
+    token = request.state.authentication.session_token
+    try:
+        return profile_recovery.review(
+            context.changes, _require_change(context, change_id),
+            RecoveryDecision(revision, body.expected_recovery_reason), token,
+            authorized=lambda: app_authentication(request).sessions.lookup(token) is not None,
+            release_token=body.review_token if isinstance(body, schemas.ProfileReleaseRequest) else None)
+    except RunRefused as exc:
+        if exc.code == "session_invalid":
+            raise HTTPException(status_code=401, detail=exc.as_dict()) from exc
+        raise _refused(exc) from exc
+
+
+@_operator.post("/changes/{change_id}/recovery/profile-inspect", tags=["changes"])
+def inspect_profile_hold(
+    change_id: str, body: schemas.ProfileInspectRequest, request: Request,
+    revision: Annotated[int, Depends(_operator_revision)],
+) -> profile_recovery.ProfileInspection:
+    """Check current IPv4 settings and call completion. No profile write or automatic release."""
+    return _profile_review(request, change_id, body, revision)
+
+
+@_operator.post("/changes/{change_id}/recovery/profile-release", tags=["changes"])
+def release_profile_hold(
+    change_id: str, body: schemas.ProfileReleaseRequest, request: Request,
+    revision: Annotated[int, Depends(_operator_revision)],
+) -> schemas.Change:
+    """Release only this reviewed lock. On reply loss read the Change; do not resubmit."""
+    _profile_review(request, change_id, body, revision)
+    context = _context(request)
+    return _change_response(context, _require_change(context, change_id))
+
+
+session_router.include_router(_operator)

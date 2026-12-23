@@ -372,6 +372,163 @@ def test_agreement_between_the_endpoint_and_the_route_confirms_the_path(estate: 
     assert verdict.missing_evidence == ()
 
 
+def test_wrong_reply_host_supersedes_a_fresh_success(estate: Estate, monkeypatch):
+    first = estate.observe_path()
+    assert first.confirmed
+    reply = estate.client.observe_route(OPERATOR)
+    assert reply["host_id"] == estate.host_id
+    reply["host_id"] = "host_" + "f" * 32
+    monkeypatch.setattr(estate.client, "observe_route", lambda destination: reply)
+
+    failed = estate.observe_path()
+    assert not failed.confirmed
+    assert failed.evidence_id != first.evidence_id
+    assert estate.assess() == failed
+    evidence = estate.paths.evidence(failed)
+    assert evidence.route.reason == "route_host_mismatch"
+    assert evidence.agent_instance_id is None
+    assert evidence.route.oif_index is None
+    assert evidence.route.destination is None
+    assert estate.paths.evidence(first).route.status == "resolved"
+
+
+@pytest.mark.parametrize("fault", ["status", "facts", "destination", "family", "type", "stale"])
+def test_unusable_reply_cannot_leave_previous_proof_current(estate, monkeypatch, fault):
+    assert estate.observe_path().confirmed
+    reply = estate.client.observe_route(OPERATOR)
+    observation = reply["route"]
+    if fault == "status":
+        observation["status"] = "unknown"
+    elif fault == "facts":
+        observation["route"] = ["unexpected"]
+    elif fault == "destination":
+        observation["route"]["destination"] = "192.0.2.99"
+    elif fault == "family":
+        observation["family"] = "inet6"
+    elif fault == "type":
+        observation["route"]["route_type"] = "unreachable"
+    else:
+        observation["observed_at"] = "2001-01-01T00:00:00+00:00"
+    monkeypatch.setattr(estate.client, "observe_route", lambda destination: reply)
+    failed = estate.observe_path()
+    assert not failed.confirmed and estate.assess() == failed
+    assert estate.paths.evidence(failed).route.oif_index is None
+
+
+@pytest.mark.parametrize("host", [None, "", " ", 42, False, [], {}, "host_bad"])
+def test_invalid_route_identity_is_a_fact_free_failure(estate: Estate, monkeypatch, host):
+    reply = estate.client.observe_route(OPERATOR)
+    reply["host_id"] = host
+    reply["agent_instance_id"] = "unregistered"
+    monkeypatch.setattr(estate.client, "observe_route", lambda destination: reply)
+    verdict = estate.observe_path()
+    assert not verdict.confirmed
+    row = estate.paths.evidence(verdict)
+    assert row.route.status == "failed"
+    assert row.route.reason == "route_host_unverified"
+    assert row.route.oif_index is None and row.agent_instance_id is None
+
+
+def test_hostname_fallback_can_still_match_its_own_route(estate, fake_root, fake_uname, monkeypatch):
+    from localplane.agent.identity import identify_host
+
+    original_agent = estate.client.observe_route(OPERATOR)["agent_instance_id"]
+    (fake_root / "etc" / "machine-id").unlink()
+    identity = identify_host(fake_root, fake_uname)
+    assert identity.identity_confidence == "low"
+    monkeypatch.setattr(estate.service, "_identity", lambda: identity)
+    monkeypatch.setattr(estate.service, "_instance_id", "agent_fallback")
+    estate.ingestor.ingest_handshake(estate.service.handle("agent.hello", {}))
+    estate.observe()
+    assert estate.host_id == identity.host_id
+    assert estate.observe_path().resource_id == estate.id_of("eth1")
+
+    # Even a registered process is not interchangeable across hosts.
+    monkeypatch.setattr(estate.service, "_instance_id", original_agent)
+    verdict = estate.observe_path()
+    assert not verdict.confirmed
+    assert estate.paths.evidence(verdict).route.reason == "route_agent_unverified"
+
+
+def test_matching_host_with_an_unknown_agent_does_not_reuse_prior_proof(estate, monkeypatch):
+    assert estate.observe_path().confirmed
+    reply = estate.client.observe_route(OPERATOR)
+    reply["agent_instance_id"] = "unregistered"
+    monkeypatch.setattr(estate.client, "observe_route", lambda destination: reply)
+    verdict = estate.observe_path()
+    assert not verdict.confirmed and estate.assess() == verdict
+    assert estate.paths.evidence(verdict).route.reason == "route_agent_unverified"
+
+
+def test_clock_rollback_cannot_resurrect_success_after_missing_host(estate, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    assert estate.observe_path().confirmed
+    reply = estate.client.observe_route(OPERATOR)
+    del reply["host_id"]
+    earlier = datetime.now(timezone.utc) - timedelta(seconds=10)
+    monkeypatch.setattr("localplane.backend.management_path._now", earlier.isoformat)
+    monkeypatch.setattr(estate.client, "observe_route", lambda destination: reply)
+    failed = estate.observe_path()
+    assert not failed.confirmed and estate.assess() == failed
+    assert estate.paths.evidence(failed).route.reason == "route_host_unverified"
+
+
+def test_overlapping_refresh_cannot_append_an_old_success_after_failure(estate, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    # Pause the first successful lookup until the next request competes for capture.
+    # Signal contention on the real lock rather than relying on a scheduling delay.
+    ready, waiting = Event(), Event()
+    lock = estate.paths._capture_lock
+
+    class NotifyingLock:
+        def __enter__(self):
+            if lock.locked():
+                waiting.set()
+            lock.acquire()
+
+        def __exit__(self, *exc):
+            lock.release()
+
+    observe = estate.client.observe_route
+
+    def overlapping(destination):
+        reply = observe(destination)
+        if not ready.is_set():
+            ready.set()
+            assert waiting.wait(5)
+        else:
+            assert estate.assess().confirmed  # Previous capture already committed.
+            del reply["host_id"]
+        return reply
+
+    monkeypatch.setattr(estate.paths, "_capture_lock", NotifyingLock())
+    monkeypatch.setattr(estate.client, "observe_route", overlapping)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        success = pool.submit(estate.observe_path)
+        assert ready.wait(5)
+        failure = estate.observe_path()
+        assert success.result().confirmed
+    assert not failure.confirmed and estate.assess() == failure
+
+
+def test_legacy_success_is_history_until_another_checked_observation(estate):
+    assert estate.observe_path().confirmed
+    row = dict(estate.database.query_one("SELECT * FROM management_path_observations"))
+    row["observation_id"] = "mpo_" + "a" * 32
+    with estate.database.transaction():
+        estate.paths.observations.insert(row)
+    before = estate.rows()
+    verdict = estate.assess()
+    assert not verdict.confirmed and verdict.reason == "route_host_unverified"
+    assert estate.paths.evidence(verdict) is None
+    assert estate.rows() == before
+    assert estate.observe_path().confirmed
+    assert estate.rows()[:-1] == before
+
+
 def test_the_stored_evidence_is_what_made_the_answer_believable(estate: Estate):
     verdict = estate.observe_path()
     evidence = estate.paths.evidence(verdict)

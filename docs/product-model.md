@@ -74,22 +74,31 @@ does not automatically become an incident.
 stateDiagram-v2
     [*] --> RunCreated
     RunCreated --> PreviewPublished: plan
-    PreviewPublished --> Confirmed: confirmation accepted
-    PreviewPublished --> Blocked: evidence or policy blocks execution
-    Confirmed --> ChangeCreated: apply enters write path
-    ChangeCreated --> Verified: fresh evidence proves result
-    ChangeCreated --> RolledBack: bounded restoration is proved
-    ChangeCreated --> RecoveryRequired: safe outcome cannot be proved
-    RunCreated --> Cancelled: cancel before write path
+    PreviewPublished --> Cancelled: cancel before execution
+    PreviewPublished --> Preparing: eligible Apply with confirmation
+    Preparing --> FailedBeforeChange: preparation fails
+    Preparing --> ChangeCreated: enter write path
+    ChangeCreated --> Failed: confirmed not written
+    ChangeCreated --> Succeeded: verified without a guard
+    ChangeCreated --> Guarded: verified but Keep pending
+    Guarded --> Succeeded: Keep verified
+    Guarded --> RolledBack: restoration proved
+    Guarded --> RecoveryRequired: settlement uncertain
+    ChangeCreated --> RolledBack: restoration proved
+    ChangeCreated --> RecoveryRequired: unresolved outcome
 ```
 
-A **Run** is a request to plan one closed typed operation. Its preview is immutable and
+The diagram summarizes outcomes, not every API state or transition. A **Run** is a
+request to plan one closed typed operation. Its preview is immutable and
 content-addressed. Planning may be useful even when execution is blocked because it explains
-the evidence, risk, confirmation, and missing proof.
+the evidence, risk, confirmation, and missing proof. An ordinary confirmation and a
+[browser decision](operator-decision-api.md) have different requirements. Not every
+operation offers Keep or rollback.
 
-A **Change** is created only when an apply or recovery retry enters a path on which a host
-write may occur. It says the boundary was crossed, not that a write happened. Mutation
-outcome therefore remains separate:
+A **Change** is created when Apply enters the path on which the planned write may
+occur. Preparation can fail earlier: even without a Change, an uncertain profile
+checkpoint can leave a lock. A recovery retry records an attempt on the original
+Change rather than creating another one. The Change alone does not prove a write:
 
 - `not_written` — LocalPlane can prove no provider write was accepted;
 - `written` — the provider accepted the mutation;
@@ -98,18 +107,28 @@ outcome therefore remains separate:
 Verification is another independent result. A provider acknowledgement is not success;
 fresh evidence must prove the operation's declared end state.
 
-## Field changes and actions
+## Field changes, actions and profiles
 
-The Change Engine supports two shapes:
+The Change Engine supports three plan shapes:
 
 - a **field change** moves one controlled value toward retained intent and may have a
   checkpoint, rollback, or connection guard;
-- an **action** asks an owning provider for a typed lifecycle transition and states the
-  required end state.
+- an **action** asks Docker or systemd for a typed lifecycle transition and states
+  the required end state;
+- a **profile** binds a NetworkManager target, saved and applied versions, prior and
+  requested IPv4 settings, expiry and a 60-second device checkpoint. Only the
+  [opt-in Ethernet DHCP-to-static workflow](connectivity.md#apply-and-keep-static-ipv4)
+  can apply it. A draft comparison is not a Run.
 
 Actions are not forced into a fake before/after field model. A container or service restart,
 for example, needs evidence of a new execution, not merely evidence that the object is still
 running.
+
+Saving a profile and applying it to the device are separate writes. Even matching
+readbacks leave the Change guarded until Keep succeeds on a fresh connection to
+the new address. Timer expiry is not proof of rollback. A device can return to
+DHCP while static settings remain on disk. Inspect the same Run and Change after
+a lost response; there is no generic profile Retry.
 
 ## Relationships and topology
 

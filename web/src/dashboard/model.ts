@@ -48,6 +48,7 @@ export type WidgetId =
   | 'workloads'
   | 'services'
   | 'network'
+  | 'storage'
   | 'activity'
   | 'changes'
   | 'observation';

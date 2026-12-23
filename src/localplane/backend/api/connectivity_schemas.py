@@ -8,6 +8,7 @@ from typing import Annotated, Literal
 from pydantic import Field, StrictBool, StrictInt, StrictStr, field_validator
 
 from localplane.backend.api.schemas import Model
+from localplane.backend.api.profile_schemas import ProfileEditor
 from localplane.protocol.diagnostic_policy import _name
 
 
@@ -31,6 +32,13 @@ class ConnectivityAddress(Model):
 
 class ConnectivityIPSettings(Model):
     family: Literal["ipv4", "ipv6"]
+    addresses_reported: StrictBool | None = None
+    routes_reported: StrictBool | None = None
+    simple_addresses: StrictBool | None = None
+    simple_routes: StrictBool | None = None
+    simple_dns: StrictBool | None = None
+    dns_search: list[StrictStr] | None = None
+    never_default: StrictBool | None = None
     method: str | None = None
     ignore_auto_dns: bool | None = None
     dns_priority: int | None = None
@@ -41,6 +49,9 @@ class ConnectivityIPSettings(Model):
 
 class ConnectivityProfile(Model):
     provider: str
+    daemon_owner: str | None = None
+    settings_identity: str | None = None
+    bound_interface: str | None = None
     uuid: str | None = None
     name: str | None = None
     version: str | None = None
@@ -61,6 +72,8 @@ class ConnectivityProfile(Model):
 
 class ConnectivityApplied(Model):
     provider: str
+    uuid: str | None = None
+    bound_interface: str | None = None
     version: str | None = None
     addresses: list[ConnectivityAddress] | None = None
     routes: list[ConnectivityRoute] | None = None
@@ -189,6 +202,8 @@ class ConnectivityPolicy(Model):
 
 class ConnectivitySnapshot(Model):
     object_id: str
+    profile_editor: ProfileEditor | None = None
+    profile_blocker: str | None = None
     profile: ProfileSection
     applied: AppliedSection
     kernel: KernelSection

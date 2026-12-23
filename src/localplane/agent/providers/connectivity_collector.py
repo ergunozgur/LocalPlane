@@ -38,9 +38,11 @@ def kernel_identity(ifindex: int, sysfs: Path = Path("/sys/class/net")) -> dict:
                 raise ValueError("interface identity unreadable") from exc
     if len(matches) != 1:
         raise ValueError("interface identity missing or ambiguous")
-    selected = matches[0]
-    stat = os.stat(selected.path)
-    base = Path(selected.path)
+    return link_identity(Path(matches[0].path), ifindex)
+
+
+def link_identity(base: Path, ifindex: int) -> dict:
+    stat = base.stat()
     try:
         address = (base / "address").read_text().strip().lower()
         assign_type = int((base / "addr_assign_type").read_text().strip())
@@ -58,10 +60,10 @@ def kernel_identity(ifindex: int, sysfs: Path = Path("/sys/class/net")) -> dict:
     netns = os.readlink("/proc/self/ns/net")
     if str(uuid.UUID(boot)) != boot.lower() or not netns.startswith("net:[") or not netns.endswith("]"):
         raise ValueError("host context unavailable")
-    return {"ifindex": ifindex, "name": selected.name, "mac_address": address,
+    return {"ifindex": ifindex, "name": base.name, "mac_address": address,
             "mac_is_permanent": None if assign_type is None else assign_type == 0,
             "device_path": device_path, "kernel_device": f"{stat.st_dev}:{stat.st_ino}",
-            "sysfs_device": os.path.realpath(selected.path), "boot_id": boot, "network_namespace": netns}
+            "sysfs_device": os.path.realpath(base), "boot_id": boot, "network_namespace": netns}
 
 
 def kernel_addresses(identity: dict, runner: Callable = connectivity_iproute._collect) -> dict:

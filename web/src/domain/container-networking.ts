@@ -26,14 +26,14 @@ export function bindScope(hostIp: string | null): string {
 export function networkModeContext(mode: string | null): string {
   if (mode === 'host') return 'Shares the host network namespace; Docker ignores published-port mappings.';
   if (mode === 'none') return 'Docker reports no network attachment for this mode.';
-  if (mode === 'container' || mode?.startsWith('container:')) return 'Shares another container network namespace; this record can have no attachment or port rows.';
+  if (mode === 'container' || mode?.startsWith('container:')) return 'Requests another container’s network stack. Shared loopback needs no separate port publication. Current sharing is unverified.';
   return mode ? 'Attachment and port rows below are Docker-reported facts for this mode.' : 'Network mode was not reported.';
 }
 
 export function emptyAttachmentsContext(mode: string | null): string {
   if (mode === 'host') return 'Docker reported no attachment rows for host networking. This does not establish connectivity or listeners.';
   if (mode === 'none') return 'Docker reported no attachment rows for this mode. This does not establish all connectivity facts.';
-  if (mode === 'container' || mode?.startsWith('container:')) return 'Docker reported no attachment rows for this shared network namespace. This does not establish connectivity.';
+  if (mode === 'container' || mode?.startsWith('container:')) return 'This mode can have no separate attachments. Connectivity is unknown.';
   return 'Docker reported no attachment rows. This does not establish no connectivity.';
 }
 

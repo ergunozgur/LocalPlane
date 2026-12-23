@@ -15,7 +15,7 @@ prove real service/executor exclusion or an installed update journey.
 
 - Linux
 - Python 3.11 or newer
-- Node.js `^18.0.0`, `^20.0.0`, or `>=22.0.0` for the locked Vite/Vitest toolchain
+- Node.js 22.20.0 to match CI for the full web toolchain, including lint
 - npm with the committed lockfile
 - Optional access to Docker and systemd for those provider capabilities
 
@@ -53,7 +53,9 @@ Start the backend in another terminal:
 ```
 
 The backend defaults to `127.0.0.1:8080`. The agent socket defaults to
-`$XDG_RUNTIME_DIR/localplane/agent.sock`.
+`$XDG_RUNTIME_DIR/localplane/agent.sock`, falling back to `/run/localplane/agent.sock`
+if the runtime variable is unset. If that path is unavailable, set
+`LOCALPLANE_AGENT_SOCKET` to the same private path in both terminals.
 
 Common settings:
 
@@ -71,8 +73,11 @@ Common settings:
 | `LOCALPLANE_DOCKER_SOCKET` | `/var/run/docker.sock` | Docker Engine Unix socket used by the agent |
 | `LOCALPLANE_LOG_LEVEL` | `INFO` | Process log level |
 
-Do not change `LOCALPLANE_HOST` to a non-loopback address as a substitute for TLS. Authentication
-is implemented, but remote/non-loopback plain-HTTP browser sessions are deliberately refused.
+Plain HTTP requires a numeric loopback bind. For [direct HTTPS](../README.md#direct-https-operator-console),
+set both `LOCALPLANE_TLS_CERT_PATH` and `LOCALPLANE_TLS_KEY_PATH`. Set
+`LOCALPLANE_CONSOLE_DIR` to serve a protected built console from the same process.
+Leave `LOCALPLANE_PROFILE_INTERFACE` unset unless deliberately enabling the
+[device-bound listener](connectivity.md#apply-and-keep-static-ipv4).
 
 ## Optional privileged helper
 
@@ -100,14 +105,14 @@ Use the lockfile and run from `web/`:
 ```sh
 cd web
 npm ci
-npm run dev
+npm run dev -- --host 127.0.0.1 --strictPort
 ```
 
 The development server listens on `http://127.0.0.1:5178` and proxies `/api` to
 `http://127.0.0.1:8080` by default. Override only the development target when needed:
 
 ```sh
-LOCALPLANE_API_ORIGIN=http://127.0.0.1:8080 npm run dev
+LOCALPLANE_API_ORIGIN=http://127.0.0.1:8080 npm run dev -- --host 127.0.0.1 --strictPort
 ```
 
 The frontend always calls `/api/v1` on its own origin. There is no build-time API base URL.
@@ -132,6 +137,11 @@ npm run build
 
 Tests marked `live` interact with real host providers and are excluded by the command above.
 Do not broaden the selection casually, especially on a host whose state is not disposable.
+For maintenance fixtures set `TMPDIR` to a private directory. Its ancestors must
+belong to root or the current user and must not be writable by group or others.
+The [CI job](../.github/workflows/ci.yml)
+sets one up, runs the non-live Python and web checks, then checks contract drift
+against an ephemeral backend. The 90-minute timeout covers the whole job.
 
 ## OpenAPI and generated types
 

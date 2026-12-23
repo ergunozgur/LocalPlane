@@ -1,0 +1,9 @@
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  column-gap: 8px;
+}
+
+.controls label { flex: 1 1 24rem; max-width: 36rem; min-width: 0; }
+.controls + p { margin-bottom: 8px; }

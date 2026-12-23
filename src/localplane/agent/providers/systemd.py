@@ -618,6 +618,27 @@ class LifecycleDispatchResult:
         }
 
 
+@dataclass
+class _EffectTrace:
+    """One synthetic traversal only. Never part of the graph or its evidence."""
+
+    reasons: dict[tuple[str, str, str, str], None] = field(default_factory=dict)
+    loads: dict[str, str] = field(default_factory=dict)
+    truncated: bool = False
+
+    def reference(self, parent: str, relation: str, name: str, kind: str) -> None:
+        key = (parent, relation, name, kind)
+        if len(self.reasons) < 256:
+            self.reasons[key] = None
+        elif key not in self.reasons:
+            self.truncated = True
+
+    def rows(self) -> Iterable[tuple[str, str, str, str, str]]:
+        # Join after traversal: another parent may refer to an already visited leaf.
+        for parent, relation, name, kind in self.reasons:
+            yield parent, relation, name, kind, self.loads.get(name, "unknown")
+
+
 @dataclass(frozen=True)
 class EffectGraphObservation:
     """Bounded potential-effect evidence for one canonical service and closed action."""
@@ -733,8 +754,24 @@ class _DeadlineDBusConnection(DBusConnection):
             raise
 
 
+class _WorkloadBus(_DeadlineDBusConnection):
+    """Count complete incoming D-Bus frames, including Hello, signals and errors."""
+
+    def __init__(self, sock, timeout_s, budget):
+        self._budget = budget
+        super().__init__(sock, timeout_s, enable_fds=True)
+
+    def _read_with_fds(self):
+        # Jeepney 0.9 uses the header's declared size for the next recvmsg.
+        # Bound that allocation first, then debit only the bytes actually read.
+        self._budget.check(self.parser.bytes_desired())
+        data, fds = super()._read_with_fds()
+        self._budget.consume(len(data))
+        return data, fds
+
+
 def _open_bounded_system_bus(
-    timeout_s: float, *, enable_fds: bool = False
+    timeout_s: float, *, enable_fds: bool = False, workload_budget=None
 ) -> DBusConnection:
     """Bound authentication and Hello together by one provider transport budget."""
     deadline = time.monotonic() + timeout_s
@@ -743,6 +780,8 @@ def _open_bounded_system_bus(
     if remaining <= 0:
         sock.close()
         raise TimeoutError("system bus connection deadline expired")
+    if workload_budget is not None:
+        return _WorkloadBus(sock, remaining, workload_budget)
     return _DeadlineDBusConnection(sock, remaining, enable_fds=enable_fds)
 
 
@@ -896,6 +935,54 @@ class _JeepneySystemdConnection:
             pidfd, _timeout=self._timeout_s if timeout_s is None else timeout_s
         )
         return str(reply[0]), str(reply[1]), reply[2]
+
+    def workload_peer_properties(self, pidfd: int, expected_unit: str, budget) -> dict:
+        """One peer, one FD-enabled connection, no Unit or Service GetAll."""
+        if not self._enable_fds or self._connection is not None:
+            raise ValueError("fresh pidfd connection required")
+        with _open_bounded_system_bus(
+            self._timeout_s, enable_fds=True, workload_budget=budget,
+        ) as bus:
+            manager = Proxy(self._manager, bus, timeout=self._timeout_s)
+            path, canonical, invocation = manager.get_unit_by_pidfd(pidfd)
+            if (not isinstance(path, str)
+                    or not re.fullmatch(r"/org/freedesktop/systemd1/unit/[a-zA-Z0-9_]+", path)
+                    or canonical != expected_unit or not isinstance(invocation, bytes)
+                    or len(invocation) != 16 or not any(invocation)):
+                raise ValueError("unverified peer unit")
+
+            def read(interface, name, signature):
+                address = DBusAddress(path, bus_name=SYSTEMD_DESTINATION, interface=interface)
+                proxy = Proxy(Properties(address), bus, timeout=self._timeout_s)
+                ((actual, value),) = proxy.get(name)
+                if actual != signature:
+                    raise ValueError("unexpected property signature")
+                return value
+
+            unit = SYSTEMD_UNIT_INTERFACE
+            service = SYSTEMD_SERVICE_INTERFACE
+            if read(unit, "Id", "s") != canonical:
+                raise ValueError("unit identity changed")
+            load = read(unit, "LoadState", "s")
+            active = read(unit, "ActiveState", "s")
+            sub = read(unit, "SubState", "s")
+            transient = read(unit, "Transient", "b")
+            job = read(unit, "Job", "(uo)")
+            if (_reactivation_job_state(job) != "none" or not _string_or_none(sub)
+                    or transient is not False):
+                raise ValueError("unstable peer unit")
+            main_pid = read(service, "MainPID", "u")
+            group = read(service, "ControlGroup", "s")
+            # Last, so the exact pidfd method's invocation brackets all Gets.
+            if read(unit, "InvocationID", "ay") != invocation:
+                raise ValueError("peer invocation changed")
+            return {
+                "canonical_id": canonical, "unit_type": _unit_type(canonical),
+                "invocation_id": invocation.hex(), "load_state": load,
+                "active_state": active, "sub_state": sub, "transient": transient,
+                "current_job": None,
+                "service": {"main_pid": main_pid, "control_group": group},
+            }
 
     def dbus_name_owner_pid(
         self, bus_name: str, timeout_s: float | None = None
@@ -1905,6 +1992,10 @@ class SystemdProvider:
                         gaps=("target.canonical_id",),
                     )
 
+                # Only the injected offline fixture supplies this per-run sidecar.
+                trace = getattr(connection, "_effect_trace", None)
+                if type(trace) is not _EffectTrace:
+                    trace = None
                 pending: list[tuple[str, str, int]] = [(canonical_target, action, 0)]
                 queued = {(canonical_target, action)}
                 visited: set[tuple[str, str]] = set()
@@ -1938,21 +2029,24 @@ class SystemdProvider:
                             continue
                         yield referenced
 
-                def enqueue(referenced: str, kind: str, depth: int) -> None:
+                def enqueue(parent: str, relation: str, referenced: str, kind: str, depth: int) -> None:
                     if kind not in _EFFECT_WORK_KINDS:
                         raise ValueError("unsupported effect work kind")
-                    if (referenced, kind) in queued:
-                        return
-                    if depth > depth_limit:
-                        gaps.add("effect_graph.depth_limit")
-                        return
-                    if referenced not in admitted_names:
-                        if len(admitted_names) >= node_limit:
-                            gaps.add("effect_graph.node_limit")
+                    if (referenced, kind) not in queued:
+                        if depth > depth_limit:
+                            gaps.add("effect_graph.depth_limit")
                             return
-                        admitted_names.add(referenced)
-                    queued.add((referenced, kind))
-                    pending.append((referenced, kind, depth))
+                        if referenced not in admitted_names:
+                            if len(admitted_names) >= node_limit:
+                                gaps.add("effect_graph.node_limit")
+                                return
+                            admitted_names.add(referenced)
+                        queued.add((referenced, kind))
+                        pending.append((referenced, kind, depth))
+                    # Keep every reason for admitted work, even after a visit. A
+                    # rejected kind must not borrow a different kind's cached load.
+                    if trace is not None:
+                        trace.reference(parent, relation, referenced, kind)
 
                 def follow(canonical: str, relation: str, referenced: str,
                            kind: str, depth: int) -> None:
@@ -1961,7 +2055,7 @@ class SystemdProvider:
                         gaps.add("effect_graph.edge_limit")
                         return
                     provisional_edges.add(edge)
-                    enqueue(referenced, kind, depth + 1)
+                    enqueue(canonical, relation, referenced, kind, depth + 1)
 
                 while pending:
                     remaining()
@@ -1974,6 +2068,8 @@ class SystemdProvider:
                             )
                             properties = connection.unit_properties(path, timeout_s=remaining())
                         except _LoadedUnitAbsent:
+                            if trace is not None:
+                                trace.loads[requested] = "unresolved"
                             gaps.add(f"effect_graph.unresolved:{requested}")
                             continue
                         canonical = properties.get("Id")
@@ -1986,6 +2082,11 @@ class SystemdProvider:
                         if requested != canonical:
                             gaps.add(f"effect_graph.alias_reference:{requested}")
                         nodes.setdefault(canonical, properties)
+                        if trace is not None:
+                            # At most one outcome per attempted name, bounded by node_limit.
+                            load = nodes[canonical].get("LoadState")
+                            known = ("loaded", "not-found", "masked", "error", "bad-setting", "stub", "merged")
+                            trace.loads[requested] = load if isinstance(load, str) and load in known else "unknown"
                     canonical = aliases.get(requested)
                     if canonical is None or (canonical, kind) in visited:
                         continue
@@ -2029,7 +2130,7 @@ class SystemdProvider:
                             follow(canonical, "PropagatesStopTo", referenced, "restart", depth)
                         for relation in _RELEASED_DEPENDENCIES:
                             for referenced in references(properties, relation, canonical):
-                                enqueue(referenced, "inspect", depth + 1)
+                                enqueue(canonical, relation, referenced, "inspect", depth + 1)
 
                     # Handler modes (notably isolate) and runtime activation queues are
                     # not transaction pull-ins. Retain a bounded named footprint, but
@@ -2118,6 +2219,21 @@ class SystemdProvider:
         )
 
     # --------------------------------------------------------------- pidfd containment
+
+    def resolve_workload_peer_pidfd(
+        self, pidfd: int, expected_unit: str, budget,
+    ) -> ProcessUnitResolution:
+        """Minimal application of the direct-Engine role proof, not inventory."""
+        now = _now()
+        if (type(pidfd) is not int or pidfd < 0
+                or not _UNIT_NAME.fullmatch(expected_unit) or _unit_type(expected_unit) != "service"
+                or self._environment_unavailable(now) is not None):
+            raise ValueError("workload peer unavailable")
+        facts = self._pidfd_connection_factory().workload_peer_properties(pidfd, expected_unit, budget)
+        return ProcessUnitResolution(
+            status="resolved", observed_at=now, canonical_id=expected_unit,
+            invocation_id=facts["invocation_id"], unit=UnitObservation(expected_unit, facts, now),
+        )
 
     def resolve_process_unit_pidfd(self, pidfd: int) -> ProcessUnitResolution:
         """Resolve one caller-held pidfd with systemd's exact read-only method.

@@ -35,7 +35,7 @@ afterEach(() => {
 function renderRun(): void {
   render(
     <ViewerProvider>
-      <MemoryRouter initialEntries={['/operations/runs/run_x']}>
+      <MemoryRouter initialEntries={[`/operations/runs/${runFixture.run_id}`]}>
         <Routes>
           <Route path="/operations/runs/:runId" element={<RunDetail />} />
         </Routes>
@@ -62,7 +62,7 @@ describe('Run detail, from a real backend response', () => {
     for (const label of [/^apply$/i, /^confirm$/i, /^execute$/i, /^run$/i, /^restart$/i]) {
       expect(screen.queryByRole('button', { name: label })).not.toBeInTheDocument();
     }
-    expect(screen.getByRole('button', { name: 'Apply approved preview' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Apply restart to ModemManager.service' })).toBeDisabled();
   });
 
   it('shows the capability as declared while execution stays unavailable', async () => {
@@ -90,7 +90,7 @@ describe('Run detail, from a real backend response', () => {
     mockJson(runFixture);
     renderRun();
 
-    await screen.findByText(/Protection/);
+    await screen.findByRole('heading', { name: 'Protection' });
     expect(screen.queryByText('clear')).not.toBeInTheDocument();
     expect(screen.getAllByText('unknown').length).toBeGreaterThan(0);
   });

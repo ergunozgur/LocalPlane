@@ -158,15 +158,44 @@ describe('inventory membership', () => {
 });
 
 describe('images in use', () => {
-  it('lists each image once with the containers using it', () => {
-    const images = imagesInUse([
-      container('a', {}, 'running', 'repo/one:1'),
-      container('b', {}, 'running', 'repo/one:1'),
-      container('c', {}, 'running', 'repo/two:2'),
+  it('keeps the ID of each consumer even when another record has the same tag', () => {
+    const a = container('a', {}, 'running', 'repo/one:1');
+    const b = container('b', {}, 'running', 'repo/one:1');
+    const images = imagesInUse([a, b]);
+    expect(images.map(({ imageId, consumers }) => [imageId, consumers])).toEqual([
+      ['sha256:a', [a]],
+      ['sha256:b', [b]],
     ]);
-    expect(images).toHaveLength(2);
-    expect(images[0]?.reference).toBe('repo/one:1');
-    expect(images[0]?.usedBy).toEqual(['a', 'b']);
+    expect(imagesInUse([b, a])).toEqual(images);
+  });
+
+  it('joins aliases and missing references only by ID, breaking name ties by object ID', () => {
+    const a = container('a');
+    const b = { ...a, object_id: 'obj_b' };
+    const alias = { ...a, object_id: 'obj_c', image: { ...a.image, reference: 'other:2' } };
+    const untagged = { ...a, object_id: 'obj_d', image: { ...a.image, reference: null } };
+    const records = [alias, b, untagged, a];
+    const images = imagesInUse(records);
+    expect(images).toHaveLength(1);
+    expect(images[0]).toMatchObject({ imageId: 'sha256:a', consumers: [untagged, a, b, alias] });
+    expect(imagesInUse([...records].reverse())).toEqual(images);
+  });
+
+  it('keeps each unresolved record separate even with the same name and reference', () => {
+    const a = container('a');
+    const b = { ...a, object_id: 'obj_b', image: { ...a.image, image_id: null } };
+    const c = { ...b, object_id: 'obj_c' };
+    const d = { ...b, object_id: 'obj_d', image: { reference: null, image_id: null } };
+    const images = imagesInUse([a, b, c, d]);
+    expect(images.map(({ imageId, consumers }) => [imageId, consumers])).toEqual([
+      ['sha256:a', [a]],
+      [null, [b]],
+      [null, [c]],
+      [null, [d]],
+    ]);
+    expect(imagesInUse([d, c, b, a])).toEqual(images);
+    expect(imagesInUse([b, c, d])).toEqual(images.slice(1));
+    expect(imagesInUse([])).toEqual([]);
   });
 });
 

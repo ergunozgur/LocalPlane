@@ -126,7 +126,7 @@ class _NMConnection:
     def prop(self, owner: str, path: str, interface: str, name: str) -> Any:
         allowed = {(MANAGER, "Version"), (DEVICE, "Interface"), (DEVICE, "IpInterface"), (DEVICE, "ActiveConnection"), (DEVICE, "State"),
                    (ACTIVE, "Uuid"), (ACTIVE, "Connection"), (ACTIVE, "Devices"), (ACTIVE, "State"),
-                   (SETTINGS, "Unsaved"), (SETTINGS, "Flags")}
+                   (SETTINGS, "Unsaved"), (SETTINGS, "Flags"), (SETTINGS, "VersionId")}
         if (interface, name) not in allowed or not isinstance(path, str) or not path.startswith(ROOT + "/") and path != ROOT:
             raise ValueError("invalid NetworkManager property")
         address = DBusAddress(path, bus_name=owner, interface=interface)
@@ -182,6 +182,13 @@ def _settings_view(settings: Any) -> tuple[dict, dict]:
                       "dns_priority": priority, "route_metric": route_metric, "gateway": _text(get(group, "gateway")), "dns_servers": None}
         ip_settings.append(ip_setting)
         raw_addresses = get(group, "address-data")
+        # A combined list cannot prove that *this family* reported an empty
+        # list. Nor can the compact view round-trip arbitrary NM attributes.
+        ip_setting["addresses_reported"] = raw_addresses is not None
+        ip_setting["simple_addresses"] = raw_addresses is not None or "addresses" not in group
+        ip_setting["never_default"] = get(group, "never-default")
+        if ip_setting["never_default"] is not None and type(ip_setting["never_default"]) is not bool:
+            raise ValueError("malformed route policy")
         if raw_addresses is not None:
             if not isinstance(raw_addresses, list) or len(raw_addresses) > 128:
                 raise ValueError("malformed addresses")
@@ -189,6 +196,8 @@ def _settings_view(settings: Any) -> tuple[dict, dict]:
             for entry in raw_addresses:
                 if not isinstance(entry, dict):
                     raise ValueError("malformed address")
+                if entry.keys() - {"address", "prefix"}:
+                    ip_setting["simple_addresses"] = False
                 address = _text(get(entry, "address"))
                 prefix = get(entry, "prefix")
                 if address is None or type(prefix) is not int or not 0 <= prefix <= (32 if key == "ipv4" else 128):
@@ -198,6 +207,7 @@ def _settings_view(settings: Any) -> tuple[dict, dict]:
                     raise ValueError("address family mismatch")
                 addresses.append({"address": str(parsed), "prefix": prefix})
         raw_dns = get(group, "dns-data")
+        ip_setting["simple_dns"] = raw_dns is not None or "dns" not in group
         if raw_dns is not None:
             if not isinstance(raw_dns, list) or len(raw_dns) > 128:
                 raise ValueError("malformed DNS")
@@ -213,6 +223,8 @@ def _settings_view(settings: Any) -> tuple[dict, dict]:
         elif "dns" in group:
             legacy_dns_unknown = True
         raw_routes = get(group, "route-data")
+        ip_setting["routes_reported"] = raw_routes is not None
+        ip_setting["simple_routes"] = raw_routes is not None or "routes" not in group
         if raw_routes is not None:
             if not isinstance(raw_routes, list) or len(raw_routes) > 128:
                 raise ValueError("malformed routes")
@@ -220,6 +232,8 @@ def _settings_view(settings: Any) -> tuple[dict, dict]:
             for entry in raw_routes:
                 if not isinstance(entry, dict):
                     raise ValueError("malformed route")
+                if entry.keys() - {"dest", "prefix", "metric", "next-hop"}:
+                    ip_setting["simple_routes"] = False
                 destination, prefix = _text(get(entry, "dest")), get(entry, "prefix")
                 metric, gateway, table = get(entry, "metric"), _text(get(entry, "next-hop")), get(entry, "table")
                 if destination is None or type(prefix) is not int or not 0 <= prefix <= (32 if key == "ipv4" else 128) or (metric is not None and (type(metric) is not int or metric < 0)) or (table is not None and (type(table) is not int or table < 0)):
@@ -234,15 +248,32 @@ def _settings_view(settings: Any) -> tuple[dict, dict]:
                                "route_type": None, "scope": None, "protocol": None, "metric": metric,
                                "nexthops": [{"gateway": gateway, "interface": None, "weight": None, "ifindex": None, "object_id": None}] if gateway else None})
         raw_domains = get(group, "dns-search")
+        ip_setting["dns_search"] = None
         if raw_domains is not None:
             if not isinstance(raw_domains, list) or len(raw_domains) > 128 or any(_text(x) is None for x in raw_domains):
                 raise ValueError("malformed DNS domains")
             domains_known = True
+            ip_setting["dns_search"] = list(raw_domains)
             domains.extend({"name": x[1:] if x.startswith("~") else x, "route_only": x.startswith("~")} for x in raw_domains)
-    return {"uuid": uuid, "name": label}, {"addresses": addresses if addresses_known else None,
+    binding = _text(get(connection, "interface-name"))
+    if "interface-name" in connection and not binding:
+        raise ValueError("malformed interface binding")
+    multi = get(connection, "multi-connect")
+    single = "multi-connect" not in connection or (type(multi) is int and multi in (0, 1))
+    return {"uuid": uuid, "name": label, "binding": binding, "single": single}, {"addresses": addresses if addresses_known else None,
             "dns_servers": dns if dns_known and not legacy_dns_unknown else None, "routing_domains": domains if domains_known else None,
             "routes": routes if routes_known else None, "search_domains": None,
             "ip_settings": ip_settings if ip_settings else None}
+
+
+def _revision(bus, owner, connection):
+    try:
+        value = bus.prop(owner, connection, SETTINGS, "VersionId")
+        if type(value) is int and 0 < value < 2**64:
+            return str(value)
+    except Exception:
+        pass  # Older daemons may still provide useful diagnostic evidence.
+    return None
 
 
 def observe(interface_name: str, connection_factory: Callable = _NMConnection) -> dict:
@@ -271,6 +302,7 @@ def observe(interface_name: str, connection_factory: Callable = _NMConnection) -
             state = bus.prop(owner, active, ACTIVE, "State")
             if not uuid or not isinstance(connection, str) or connection == "/" or not isinstance(active_devices, (list, tuple)) or device not in active_devices or state != 2:
                 raise ValueError("active association incomplete")
+            revision = _revision(bus, owner, connection)
             settings = bus.settings(owner, connection)
             identity, configured = _settings_view(settings)
             if identity["uuid"] != uuid:
@@ -303,6 +335,8 @@ def observe(interface_name: str, connection_factory: Callable = _NMConnection) -
                 applied = None
                 applied_gap = ["Applied connection is disabled for an unverified NetworkManager version." if version != "1.46.0" else "Applied connection is unavailable or unsupported."]
             identity_after, configured_after = _settings_view(bus.settings(owner, connection))
+            if revision is not None and _revision(bus, owner, connection) != revision:
+                return empty | {"version": version, "status": "changed", "gaps": ["Saved profile version changed during collection."]}
             try:
                 flags_after = bus.prop(owner, connection, SETTINGS, "Flags") if flags is not None else None
                 unsaved_after = bus.prop(owner, connection, SETTINGS, "Unsaved") if unsaved is not None else None
@@ -310,9 +344,14 @@ def observe(interface_name: str, connection_factory: Callable = _NMConnection) -
                 return empty | {"version": version, "status": "changed", "gaps": ["Profile flags could not be rechecked."]}
             if flags_after != flags or unsaved_after != unsaved or (applied is not None and (type(generation) is not int or generation != generation_after)) or identity_after != identity or configured_after != configured or bus.owner() != owner or bus.device_for_ip_interface(owner, interface_name) != device or bus.prop(owner, device, DEVICE, "Interface") != control_interface or bus.prop(owner, device, DEVICE, "IpInterface") != interface_name or bus.prop(owner, device, DEVICE, "State") != device_state or bus.prop(owner, device, DEVICE, "ActiveConnection") != active or bus.prop(owner, active, ACTIVE, "Connection") != connection or bus.prop(owner, active, ACTIVE, "Uuid") != uuid or bus.prop(owner, active, ACTIVE, "Devices") != active_devices or bus.prop(owner, active, ACTIVE, "State") != state:
                 return empty | {"version": version, "status": "changed", "gaps": ["NetworkManager association or applied generation changed during collection."]}
-            profile = {"provider": "NetworkManager", "uuid": uuid, "name": identity["name"], "version": None,
+            bound = (len(active_devices) == 1 and control_interface == interface_name and identity["single"]
+                     and applied is not None and applied_identity["single"])
+            profile = {"provider": "NetworkManager", "uuid": uuid, "name": identity["name"], "version": revision,
+                       "daemon_owner": owner, "settings_identity": connection,
+                       "bound_interface": interface_name if bound and identity["binding"] in (None, interface_name) else None,
                        "device_identity": device, "device_ifindex": None, "active_connection_identity": active,
-                       "state": "unknown", "unsaved": unsaved if type(unsaved) is bool else None,
+                       "state": "saved" if flags == 0 and unsaved is False else "unknown",
+                       "unsaved": unsaved if type(unsaved) is bool else None,
                        "generated": bool(flags & 0x02) if flags is not None else None,
                        "external": bool(flags & 0x08) if flags is not None else None, **configured}
             common_gaps = ["Some IP settings are not established."]
@@ -322,7 +361,9 @@ def observe(interface_name: str, connection_factory: Callable = _NMConnection) -
                 common_gaps.append("Generated and external flags are unavailable.")
             if version is None:
                 common_gaps.append("NetworkManager version is unavailable.")
-            return {"profile": profile, "applied": {"provider": "NetworkManager", "version": str(generation), **applied} if applied is not None else None,
+            return {"profile": profile, "applied": {"provider": "NetworkManager", "version": str(generation),
+                    "uuid": applied_identity["uuid"], "bound_interface": interface_name if bound and applied_identity["binding"] in (None, interface_name) else None,
+                    **applied} if applied is not None else None,
                     "version": version, "status": "observed", "gaps": common_gaps,
                     "applied_status": "observed" if applied is not None else "unavailable", "applied_gaps": common_gaps + applied_gap}
     except Exception:

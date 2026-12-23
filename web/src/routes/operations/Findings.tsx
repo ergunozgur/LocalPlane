@@ -25,6 +25,7 @@ import { PageHeader } from '../PageHeader';
 import { ScopeBar } from '@/components/layout/ScopeBar';
 import { findingStatus, humanise } from '@/domain/vocabulary';
 import { formatRelative } from '@/domain/format';
+import { findingUrl } from '@/domain/recordLink';
 import styles from './Findings.module.css';
 
 const FILTERS: readonly FilterOption[] = [
@@ -124,7 +125,7 @@ export function Findings(): JSX.Element {
                     key: 'summary',
                     header: 'Finding',
                     render: (row) => (
-                      <Link to={`/operations/findings/${row.finding_id}`} className={styles.summary}>
+                      <Link to={findingUrl(row.finding_id)} className={styles.summary}>
                         {row.summary}
                       </Link>
                     ),

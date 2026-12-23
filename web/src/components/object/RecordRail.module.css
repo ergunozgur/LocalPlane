@@ -6,6 +6,23 @@
 .filters { padding: 0 13px; }
 .coverage { margin: 7px 13px 10px; font-size: 11px; line-height: 1.45; color: var(--dim); }
 .body a { overflow-wrap: anywhere; }
+.basis {
+  margin: 5px 0;
+  color: var(--dim);
+  overflow-wrap: anywhere;
+}
+.basis code { font-family: var(--mono); }
+.selection {
+  margin: 10px 13px 15px;
+  padding: 9px;
+  border: 1px solid var(--accent);
+  border-radius: var(--r-sm);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.selection button { max-width: 100%; }
+.basis button { max-width: 100%; overflow-wrap: anywhere; white-space: normal; }
 .retry {
   display: block;
   margin-top: 6px;

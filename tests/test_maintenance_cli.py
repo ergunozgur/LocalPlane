@@ -148,22 +148,26 @@ def fixture(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "verify_release", lambda root, **_: releases[str(root)])
     ctl = ControllerDouble()
     monkeypatch.setattr(cli, "controller", lambda _: ctl)
-    env = {
-        "LOCALPLANE_DB_PATH": paths["var"] / "localplane.db",
-        "LOCALPLANE_AUTH_SECRET_PATH": paths["var"] / "localplane-master.secret",
-        "LOCALPLANE_MAINTENANCE_DIR": maintenance,
-        "LOCALPLANE_AGENT_SOCKET": paths["run"] / "agent.sock",
-        "LOCALPLANE_RELEASE_MANIFEST": cli.release_path(paths, BUILD) / "release.json",
-        "LOCALPLANE_CONSOLE_DIR": cli.release_path(paths, BUILD) / "console",
-        "LOCALPLANE_TLS_CERT_PATH": paths["etc"] / "tls.crt",
-        "LOCALPLANE_TLS_KEY_PATH": paths["etc"] / "tls.key",
-    }
-    cli.atomic_bytes(paths["etc"] / "environment", "".join(f"{k}={v}\n" for k, v in env.items()).encode())
+    write_environment(paths, BUILD)
     for name in ("tls.crt", "tls.key"):
         cli.atomic_bytes(paths["etc"] / name, b"SYNTHETIC TLS FIXTURE")
     cli.atomic_bytes(paths["var"] / "localplane-master.secret", base64.urlsafe_b64encode(b"S" * 32).rstrip(b"=") + b"\n")
     make_db(paths["var"] / "localplane.db")
     return paths, ctl, releases
+
+
+def write_environment(paths, build):
+    env = {
+        "LOCALPLANE_DB_PATH": paths["var"] / "localplane.db",
+        "LOCALPLANE_AUTH_SECRET_PATH": paths["var"] / "localplane-master.secret",
+        "LOCALPLANE_MAINTENANCE_DIR": paths["var"] / "maintenance",
+        "LOCALPLANE_AGENT_SOCKET": paths["run"] / "agent.sock",
+        "LOCALPLANE_RELEASE_MANIFEST": cli.release_path(paths, build) / "release.json",
+        "LOCALPLANE_CONSOLE_DIR": cli.release_path(paths, build) / "console",
+        "LOCALPLANE_TLS_CERT_PATH": paths["etc"] / "tls.crt",
+        "LOCALPLANE_TLS_KEY_PATH": paths["etc"] / "tls.key",
+    }
+    cli.atomic_bytes(paths["etc"] / "environment", "".join(f"{k}={v}\n" for k, v in env.items()).encode())
 
 
 def call(paths, *argv):
@@ -414,19 +418,22 @@ def test_foreign_key_violation_refuses_backup(fixture):
         call(paths, "backup", "--window", window)
 
 
-@pytest.mark.parametrize("actual_identity", [False, True])
-def test_bundle_exact_inventory_platform_and_dependency_metadata(tmp_path, monkeypatch, actual_identity):
+def make_bundle(root, *, actual_identity=True, migrations=None, omit=None, commit="a"):
     from localplane import build_identity
-    root = tmp_path / "bundle"
     root.mkdir(mode=0o755)
     names = ["src/localplane/__init__.py", "console/index.html", "bin/localplane-backend",
              "bin/localplane-agent", "bin/localplane-maintenance", "packaging/localplane-agent.service",
-             "packaging/localplane-backend.service", "docs/installation.md", "README.md",
-             "src/localplane/backend/db/migrations/0001_init.sql"]
+             "packaging/localplane-backend.service", "docs/installation.md", "README.md"]
     for name in names:
         path = root / name
         cli.mkdir_parents(path.parent, 0o755)
         cli.atomic_bytes(path, b"synthetic bundle content", mode=0o644)
+    if migrations is None:
+        migrations = {"0001_init.sql": b"first"}
+    for name, body in migrations.items():
+        path = root / "src/localplane/backend/db/migrations" / name
+        cli.mkdir_parents(path.parent, 0o755)
+        cli.atomic_bytes(path, body, mode=0o644)
     pins = []
     for name in ("fastapi", "uvicorn", "jeepney"):
         metadata = root / "vendor" / (name + "-1.0.dist-info") / "METADATA"
@@ -438,14 +445,22 @@ def test_bundle_exact_inventory_platform_and_dependency_metadata(tmp_path, monke
                              "python": cli.platform.python_version()}}
     if actual_identity:
         console_digest = build_identity.console_files_digest((root / "console/index.html").read_bytes(), {})
-        migrations = {"0001_init.sql": cli.sha(root / "src/localplane/backend/db/migrations/0001_init.sql")}
+        migrations = {name: hashlib.sha256(body).hexdigest() for name, body in migrations.items() if name != omit}
         source_digest = build_identity.canonical_digest({"files": manifest["files"], "migrations": migrations,
                                                         "console_digest": console_digest})
-        manifest.update(format_version=1, version="0.1.0", source_commit="a" * 40,
+        manifest.update(format_version=1, version="0.1.0", source_commit=commit * 40,
                         source_tree=None, source_dirty=True, migrations=migrations,
                         console_digest=console_digest, source_digest=source_digest)
         manifest["build_id"] = build_identity.canonical_digest(manifest)
     cli.write_json(root / "release.json", manifest)
+    return manifest
+
+
+@pytest.mark.parametrize("actual_identity", [False, True])
+def test_bundle_exact_inventory_platform_and_dependency_metadata(tmp_path, monkeypatch, actual_identity):
+    from localplane import build_identity
+    root = tmp_path / "bundle"
+    manifest = make_bundle(root, actual_identity=actual_identity)
     # Identity verification is another explicit seam; this test covers the CLI's
     # independent full-inventory/platform/dependency refusal, not canonical identity.
     def inspect(*a, **kwargs):
@@ -476,6 +491,116 @@ def test_bundle_exact_inventory_platform_and_dependency_metadata(tmp_path, monke
     cli.write_json(root / "release.json", manifest)
     with pytest.raises(cli.MaintenanceError, match="pinned, hashed"):
         VERIFY_RELEASE(root)
+
+
+@pytest.mark.parametrize("case, expected", [
+    ("same", "identical"), ("rebuild", "identical"), ("append", "append_only"),
+    ("checksum", "manifest_history_diverged"), ("shorter", "manifest_history_diverged"),
+    ("insert", "manifest_history_diverged"), ("omitted", "manifest_history_incomplete"),
+    ("duplicate", "manifest_history_incomplete"), ("empty", "manifest_history_incomplete"),
+    ("sql_directory", "manifest_history_incomplete"), ("duplicate_key", "invalid_release"),
+    ("installed_duplicate_key", "invalid_release"),
+    ("missing", "invalid_release"), ("tampered", "invalid_release"),
+    ("installed_tampered", "invalid_release"), ("extra", "release_inventory_mismatch"),
+    ("platform", "release_platform_mismatch"), ("overlap", "unsafe_path"),
+])
+def test_inspect_update(tmp_path, monkeypatch, capsys, case, expected):
+    paths = {key: tmp_path / key for key in ("root", "etc", "var", "run")}
+    for key, path in paths.items():
+        monkeypatch.setenv("LOCALPLANE_" + key.upper(), str(path))
+    monkeypatch.setattr(cli, "platform_os", lambda: "fixture:1")
+    monkeypatch.setattr(cli.platform, "machine", lambda: "fixture")
+    history = {"0001_init.sql": b"first", "0003_next.sql": b"next"}
+    installed = make_bundle(tmp_path / "installed", migrations=history)
+    release = cli.release_path(paths, installed["build_id"])
+    cli.mkdir_parents(release.parent, 0o755)
+    (tmp_path / "installed").rename(release)
+    paths["etc"].mkdir(mode=0o700)
+    write_environment(paths, installed["build_id"])
+    bundle = tmp_path / "bundle"
+    if case == "append":
+        history["0004_more.sql"] = b"more"
+    elif case == "checksum":
+        history["0001_init.sql"] = b"rewritten"
+    elif case == "shorter":
+        del history["0003_next.sql"]
+    elif case == "insert":
+        history["0002_between.sql"] = b"between"
+    elif case == "duplicate":
+        history["0003_other.sql"] = b"other"
+    elif case == "empty":
+        history.clear()
+    if case != "missing":
+        candidate = make_bundle(bundle, migrations=history, commit="b" if case == "rebuild" else "a",
+                                omit="0003_next.sql" if case == "omitted" else None)
+    if case in {"tampered", "installed_tampered"}:
+        target = release if case == "installed_tampered" else bundle
+        (target / "console/index.html").write_bytes(b"changed")
+    elif case in {"duplicate_key", "installed_duplicate_key"}:
+        manifest = (release if case == "installed_duplicate_key" else bundle) / "release.json"
+        key = '"0001_init.sql":'
+        conflict = key + json.dumps("0" * 64) + ","
+        manifest.write_text(manifest.read_text().replace(key, conflict + key))
+    elif case == "sql_directory":
+        (bundle / cli.MIGRATION_DIR / "0004_more.sql").mkdir(mode=0o755)
+    elif case == "extra":
+        (bundle / "unexpected").touch(mode=0o644)
+    elif case == "platform":
+        monkeypatch.setattr(cli, "platform_os", lambda: "fixture:2")
+    elif case == "overlap":
+        bundle = tmp_path
+
+    def verify(root, *, installed=False, preflight=False):
+        assert installed == (root == release)
+        assert preflight
+        return VERIFY_RELEASE(root, preflight=True)  # Only root ownership is simulated.
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Inspection crossed the read-only boundary")
+
+    monkeypatch.setattr(cli, "verify_release", verify)
+    for name in ("controller", "command_lock", "stage", "copy_tree", "mkdir_parents", "validate_secret"):
+        monkeypatch.setattr(cli, name, forbidden)
+    monkeypatch.setattr(sqlite3, "connect", forbidden)
+    before = cli.inventory(tmp_path)
+    assert "plan" in call(paths, "--dry-run", "inspect-update", str(bundle))
+    code = cli.main(["inspect-update", str(bundle)])
+    output = capsys.readouterr()
+    assert cli.inventory(tmp_path) == before
+    assert not paths["var"].exists() and not paths["run"].exists()
+    if expected in {"identical", "append_only"}:
+        assert code == 0 and not output.err
+        result = json.loads(output.out)
+        assert result["installed"] == {"version": "0.1.0", "build_id": installed["build_id"]}
+        assert result["candidate"] == {"version": "0.1.0", "build_id": candidate["build_id"]}
+        assert result["same_build"] is (case == "same")
+        assert result["manifest_history"] == expected
+        assert result["added_migrations"] == (["0004_more.sql"] if case == "append" else [])
+        assert "not checked" in result["database_compatibility"]
+    else:
+        assert code == 1 and not output.out
+        assert json.loads(output.err)["error"]["code"] == expected
+
+
+@pytest.mark.parametrize("mode", [0o664, 0o646])
+def test_preflight_refuses_writable_bundle_files(tmp_path, mode):
+    bundle = tmp_path / "bundle"
+    make_bundle(bundle)
+    (bundle / "console/index.html").chmod(mode)
+    with pytest.raises(cli.MaintenanceError) as error:
+        cli.verify_release(bundle, preflight=True)
+    assert error.value.code == "unsafe_path"
+
+
+@pytest.mark.parametrize("installed", [False, True])
+def test_preflight_refuses_hardlinks_before_identity_hashing(tmp_path, monkeypatch, installed):
+    cli.atomic_bytes(tmp_path / "release.json", b"{}")
+    cli.atomic_bytes(tmp_path / "payload", b"fixture")
+    (tmp_path / "alias").hardlink_to(tmp_path / "payload")
+    monkeypatch.setattr(cli, "shared_modules", lambda: pytest.fail("Reached identity hashing"))
+    with pytest.raises(cli.MaintenanceError) as error:
+        cli.verify_release(tmp_path, installed=installed, preflight=True)
+    assert error.value.code == "unsafe_file"
 
 
 def test_errors_do_not_dump_sensitive_os_or_sql_values(fixture, monkeypatch, capsys):

@@ -2,7 +2,7 @@
  * A container's resource usage, from the backend's own sample.
  *
  * The design direction shows CPU, memory, network and block I/O as meters. Everything here
- * comes from one `POST …/stats` call, taken on demand when a detail page is opened — never
+ * comes from one `POST …/stats` call, taken only on explicit request — never
  * once per row of a list, which would turn a page load into N requests against a backend
  * with a known concurrency defect.
  *
@@ -19,12 +19,14 @@ import { formatBytes, formatTimestamp } from '@/domain/format';
 import styles from './ResourceUsage.module.css';
 
 export function ResourceUsage({ stats }: { stats: ContainerStats }): JSX.Element {
+  const cores = stats.online_cpus;
+  const share = stats.cpu_percent != null && cores && cores > 0 ? stats.cpu_percent / cores : null;
   return (
     <>
       <div className={styles.meters}>
         <div className={styles.row}>
           <span className={styles.label}>CPU</span>
-          <Meter percent={stats.cpu_percent ?? null} tone="neutral" wide label="CPU" />
+          <Meter percent={share} tone="neutral" wide label="Share of online CPU capacity" />
           <span className={styles.value}>
             <Value
               value={stats.cpu_percent === null || stats.cpu_percent === undefined ? null : `${stats.cpu_percent.toFixed(2)}%`}
@@ -34,7 +36,7 @@ export function ResourceUsage({ stats }: { stats: ContainerStats }): JSX.Element
           <span className={styles.qualifier}>
             {stats.online_cpus === null || stats.online_cpus === undefined
               ? ''
-              : `of ${stats.online_cpus} cores`}
+              : `${stats.online_cpus} online CPUs`}
           </span>
         </div>
 
@@ -54,6 +56,8 @@ export function ResourceUsage({ stats }: { stats: ContainerStats }): JSX.Element
       </div>
 
       <KeyValueList columns="auto">
+        <KeyValue label="Raw memory"><Value value={formatBytes(stats.memory_usage_raw_bytes)} mono /></KeyValue>
+        <KeyValue label="Cache subtracted"><Value value={stats.memory_cache_field} mono /></KeyValue>
         <KeyValue label="Network in">
           <Value value={formatBytes(stats.network_rx_bytes)} mono />
         </KeyValue>
@@ -77,8 +81,8 @@ export function ResourceUsage({ stats }: { stats: ContainerStats }): JSX.Element
       <Gaps items={stats.gaps} label="Not reported in this sample" />
 
       <p className={styles.note}>
-        One sample, taken when this page asked. Nothing here polls, so these are the values at
-        that moment rather than a live reading.
+        Docker CPU can exceed 100%: 100% is one CPU. The bar shows the share of all online CPUs.
+        Memory excludes the reported cache field. This sample is not live.
       </p>
     </>
   );

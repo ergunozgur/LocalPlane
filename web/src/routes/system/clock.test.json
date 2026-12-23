@@ -1,0 +1,44 @@
+{
+  "observed_at": "2026-01-01T12:00:01+00:00",
+  "status": "ok",
+  "clock": {
+    "host_utc": "2026-01-01T12:00:00+00:00",
+    "local": "2026-01-01T13:00:00+01:00",
+    "zone": "Europe/Paris",
+    "config": {
+      "locale_conf": "fr_FR.UTF-8",
+      "default_locale": null,
+      "keymap": "fr",
+      "layout": "fr,us"
+    },
+    "rtc": {
+      "status": "read",
+      "reading": "2026-01-01T11:59:59",
+      "mode": "UTC"
+    },
+    "sync": {
+      "can_ntp": true,
+      "ntp": true,
+      "synchronized": false,
+      "kernel": "error",
+      "services": [
+        { "unit": "systemd-timesyncd", "state": "active" },
+        { "unit": "chrony", "state": "inactive" }
+      ],
+      "timesyncd_lists": [
+        { "list": "SystemNTPServers", "count": 1, "matches_name": true },
+        { "list": "LinkNTPServers", "count": 0, "matches_name": false },
+        { "list": "RuntimeNTPServers", "count": 0, "matches_name": false },
+        { "list": "FallbackNTPServers", "count": 2, "matches_name": false }
+      ],
+      "server_named": true,
+      "timed_out": false,
+      "sample_status": "usable",
+      "sample": {
+        "received_at": "2026-01-01T11:30:00.010000+00:00",
+        "server_minus_host_ns": -1400000,
+        "stratum": 2
+      }
+    }
+  }
+}

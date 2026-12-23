@@ -16,6 +16,7 @@ Environment:
     LOCALPLANE_TLS_CERT_PATH      operator-supplied PEM certificate chain
     LOCALPLANE_TLS_KEY_PATH       matching unencrypted private key (0400 or 0600)
     LOCALPLANE_CONSOLE_DIR        optional built web/dist directory
+    LOCALPLANE_PROFILE_INTERFACE  opt in to device-bound TLS and IPv4 decisions
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ import uvicorn
 from localplane.backend.app import create_app
 from localplane.backend.config import Settings, SettingsError
 from localplane.backend.serving_files import ServingConfigurationError
-from localplane.backend.tls import server_config, validate_transport
+from localplane.backend.tls import profile_listener, server_config, validate_transport
 from localplane.log import configure_logging
 
 
@@ -39,6 +40,10 @@ def main(argv: list[str] | None = None) -> int:
         settings.validate_install()
         validate_transport(settings)
         config = server_config(settings, create_app(settings), int(os.environ.get("LOCALPLANE_PORT", "8080")))
+        if settings.profile_interface:
+            with profile_listener(settings, config.port) as listener:
+                uvicorn.Server(config).run(sockets=[listener])
+            return 0
     except (ServingConfigurationError, SettingsError) as exc:
         print(str(exc), file=sys.stderr)
         return 1

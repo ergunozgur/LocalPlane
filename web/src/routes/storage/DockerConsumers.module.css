@@ -1,0 +1,10 @@
+.panel { margin-bottom: 16px; overflow-wrap: anywhere; }
+.context { display: grid; gap: 7px; font-size: 12px; }
+.context > div { min-width: 0; align-items: end; }
+.pages { display: flex; flex-wrap: wrap; gap: 8px; }
+.table { table-layout: fixed; min-width: 760px; }
+.table td { overflow-wrap: anywhere; }
+.table th:nth-child(2) { width: 15%; }
+.table th:last-child { width: 23%; }
+.table summary { cursor: pointer; margin-top: 4px; }
+.table a { color: var(--accent); }

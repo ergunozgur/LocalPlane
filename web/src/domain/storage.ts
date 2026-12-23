@@ -1,4 +1,4 @@
-import type { StorageCounters } from '@/api/types';
+import type { StorageCounters, StorageMount } from '@/api/types';
 
 /** Preserve readable path distinctions without interpreting control/bidi characters. */
 export function displayPath(value: string): string {
@@ -17,6 +17,25 @@ export function displayPath(value: string): string {
 export function availablePercent(counters: StorageCounters | null): number | null {
   if (!counters || BigInt(counters.total) === 0n) return null;
   return Number(BigInt(counters.available) * 10000n / BigInt(counters.total)) / 100;
+}
+
+export function availability(counters: StorageCounters): string {
+  const percent = availablePercent(counters);
+  if (percent === null) return 'Total is zero; ratio unknown';
+  if (percent === 0 && counters.available !== '0') return '<0.01% available';
+  return `${percent.toFixed(2)}% available`;
+}
+
+/** Compare unrounded fractions. A small positive reserve of usable space is not zero. */
+export function byPressure(metric: 'bytes' | 'inodes') {
+  return (a: StorageMount, b: StorageMount): number => {
+    const left = a[metric];
+    const right = b[metric];
+    if (!left || left.total === '0') return !right || right.total === '0' ? a.mount_id - b.mount_id : 1;
+    if (!right || right.total === '0') return -1;
+    const difference = BigInt(left.available) * BigInt(right.total) - BigInt(right.available) * BigInt(left.total);
+    return difference < 0n ? -1 : difference > 0n ? 1 : a.mount_id - b.mount_id;
+  };
 }
 
 export function size(value: string | undefined): string {

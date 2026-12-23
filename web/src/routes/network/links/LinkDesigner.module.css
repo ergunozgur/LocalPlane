@@ -1,0 +1,76 @@
+.designer {
+  grid-column: span 12;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.designer :is(summary, select, input, button, a, [tabindex]):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 9px;
+}
+.bar > * { min-width: 0; max-width: 100%; }
+.editor {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  align-items: start;
+  gap: 14px;
+  margin-top: var(--sp-4);
+}
+.settings { grid-column: span 7; }
+.summary { grid-column: span 5; }
+.full { grid-column: span 12; min-width: 0; }
+.editor p { margin: 4px 0; color: var(--dim); }
+.editor code, .port, .editor pre { font-family: var(--mono); }
+.editor summary { cursor: pointer; }
+.editor a { color: var(--accent); }
+.editor pre {
+  background: var(--inset);
+  border-radius: var(--r-sm);
+  white-space: pre-wrap;
+  padding: 8px;
+  margin: 8px 0 0;
+  max-height: 22em;
+  overflow: auto;
+}
+.effects { border-top: 1px solid var(--rule2); padding-top: 7px; margin-top: 5px; }
+.segment {
+  display: inline-flex;
+  flex-wrap: wrap;
+  padding: 2px;
+  border: 1px solid var(--rule2);
+  border-radius: var(--r-sm);
+  background: var(--inset);
+}
+.segment button {
+  padding: 3px 9px;
+  border: 0;
+  border-radius: var(--r-xs);
+  background: transparent;
+  color: var(--dim);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.segment button:hover { color: var(--ink); }
+.segment button[aria-pressed="true"] {
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: var(--shadow);
+}
+.help { font-size: 11px; color: var(--dim); margin: 4px 0; }
+.port { display: flex; align-items: center; gap: 7px; }
+.port input { flex: none; accent-color: var(--accent); }
+.editor small { display: block; font-size: 11px; color: var(--dim); }
+.editor td { vertical-align: middle; white-space: nowrap; }
+.reason { display: block; min-width: 13ch; max-width: 30ch; white-space: normal; }
+@media (max-width: 900px) {
+  .settings, .summary { grid-column: span 12; }
+}

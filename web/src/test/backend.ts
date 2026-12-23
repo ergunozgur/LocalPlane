@@ -92,10 +92,11 @@ export const RELATIONSHIP_BRIDGE = {
   },
 };
 
+const containerId = 'abc123def4567890'.repeat(4);
 const CONTAINER = {
   object_id: 'obj_ct', kind: 'docker.container', name: 'grafana',
-  container_id: 'abc123def4567890', short_id: 'abc123def456',
-  identity: { basis: 'container_id', value: 'abc123def4567890', confidence: 'high' },
+  container_id: containerId, short_id: containerId.slice(0, 12),
+  identity: { basis: 'provider_id', value: containerId, confidence: 'high' },
   management: { state: 'observed', reason: 'observe_only' },
   ownership: { state: 'attributed', reason: 'externally_created', created_by: null,
     configured_by: null, evidence_gaps: [],

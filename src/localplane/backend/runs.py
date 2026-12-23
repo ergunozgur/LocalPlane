@@ -61,6 +61,7 @@ from localplane.backend.domain.changes import (
     RunEvent,
 )
 from localplane.backend.domain.policy import OperationDefinition
+from localplane.backend.domain.profile import PlannedProfile
 from localplane.backend.domain.guard import (
     GuardArmed,
     GuardAvailability,
@@ -110,6 +111,7 @@ from localplane.backend.domain.self_impact import BackendSelfImpactAssessment
 from localplane.backend.domain.systemd_lifecycle import (
     AuthorizationAssessment,
     SystemdLifecycleContext,
+    SystemdServiceAction,
 )
 from localplane.backend.provenance import ProvenanceService
 
@@ -176,6 +178,7 @@ class PlanningContext:
     Acquired before the pure planner is called.  It is never populated from an API schema
     and contains no execution parameter or D-Bus transport handle.
     """
+    profile: PlannedProfile | None = None
 
 
 class OperationHandler(Protocol):
@@ -375,6 +378,8 @@ class RunService:
         record: ObjectRecord,
         management_path: ManagementPathVerdict,
         systemd_lifecycle_context: SystemdLifecycleContext | None = None,
+        *,
+        profile: PlannedProfile | None = None,
     ) -> RunOutcome:
         """Plan the operation against ``record`` and publish the preview. Atomically.
 
@@ -392,7 +397,7 @@ class RunService:
         now = _now()
         self._plan_or_refuse(
             handler,
-            self._context(record, now, management_path, systemd_lifecycle_context),
+            self._context(record, now, management_path, systemd_lifecycle_context, profile),
         )
 
         run_id = f"run_{uuid.uuid4().hex}"
@@ -409,7 +414,7 @@ class RunService:
             now = _now()
             plan = self._plan_or_refuse(
                 handler,
-                self._context(current, now, management_path, systemd_lifecycle_context),
+                self._context(current, now, management_path, systemd_lifecycle_context, profile),
             )
             digest = plan_digest(plan)
             self.runs.insert_preview(_preview_row(preview_id, digest, plan, now))
@@ -498,6 +503,7 @@ class RunService:
         record: ObjectRecord,
         management_path: ManagementPathVerdict,
         systemd_lifecycle_context: SystemdLifecycleContext | None = None,
+        profile: PlannedProfile | None = None,
     ) -> RunPlan | PlanRefused:
         """Plan ``operation`` against ``record`` from current truth. Pure; writes nothing.
 
@@ -517,7 +523,7 @@ class RunService:
             )
         return handler.plan(
             self._context(
-                record, _now(), management_path, systemd_lifecycle_context
+                record, _now(), management_path, systemd_lifecycle_context, profile
             )
         )
 
@@ -580,7 +586,8 @@ class RunService:
             )
         replanned = handler.plan(
             self._context(
-                record, _now(), management_path, systemd_lifecycle_context
+                record, _now(), management_path, systemd_lifecycle_context,
+                published.change if isinstance(published.change, PlannedProfile) else None,
             )
         )
         return assess_validity(
@@ -628,7 +635,11 @@ class RunService:
                     "the run disappeared while it was being cancelled",
                     {"run_id": run.run_id},
                 )
-            if current.state not in {str(s) for s in self.CANCELLABLE}:
+            locked_execution = (
+                current.preview.change_kind == "profile" or self.events.operator_apply_decided(current.run_id)
+            ) and self._db.query_one(
+                "SELECT 1 FROM object_write_locks WHERE run_id = ?", (current.run_id,))
+            if current.state not in {str(s) for s in self.CANCELLABLE} or locked_execution:
                 raise RunRefused(
                     "run_not_cancellable",
                     "this run is not in a state that can be cancelled",
@@ -697,6 +708,7 @@ class RunService:
         now: str,
         management_path: ManagementPathVerdict,
         systemd_lifecycle_context: SystemdLifecycleContext | None = None,
+        profile: PlannedProfile | None = None,
     ) -> PlanningContext:
         """Assemble what a planner is allowed to see. Reads only; nothing is refreshed."""
         evidence = self.provenance.evidence(record.host_id)
@@ -711,6 +723,7 @@ class RunService:
             else frozenset()
         )
         return PlanningContext(
+            profile=profile,
             now=now,
             freshness_ttl_s=self._freshness_ttl_s,
             object=record,
@@ -791,6 +804,8 @@ def _change_summary(change: PlannedChange) -> dict[str, Any]:
     small set of keys and the kind is always among them. It is a rendering, never a source
     of truth: what the plan actually is lives in the columns :func:`_change_columns` writes.
     """
+    if isinstance(change, PlannedProfile):
+        return {"change_kind": "profile", "digest": change.digest}
     if isinstance(change, PlannedAction):
         return {
             "change_kind": CHANGE_KIND_ACTION,
@@ -814,6 +829,8 @@ def _change_columns(change: PlannedChange) -> dict[str, Any]:
     verb is not a row this schema will hold. Writing the nulls explicitly rather than
     omitting the keys keeps one shape for the insert and makes the emptiness deliberate.
     """
+    if isinstance(change, PlannedProfile):
+        return {"change_kind": "profile", "profile_plan": change.model_dump_json()}
     if isinstance(change, PlannedAction):
         return {
             "change_kind": CHANGE_KIND_ACTION,
@@ -839,6 +856,8 @@ def _change_columns(change: PlannedChange) -> dict[str, Any]:
 
 def _change_from_record(preview: RunPreviewRecord) -> PlannedChange:
     """The inverse, read from the discriminator rather than by probing for nulls."""
+    if preview.change_kind == "profile":
+        return PlannedProfile.model_validate_json(preview.profile_plan)
     if preview.change_kind == CHANGE_KIND_ACTION:
         return PlannedAction(
             action=preview.action or "",
@@ -974,6 +993,32 @@ def _preview_row(preview_id: str, digest: str, plan: RunPlan, published_at: str)
     }
 
 
+def _published_authorization(preview: RunPreviewRecord) -> AuthorizationAssessment | None:
+    """Only the exact non-authorizing assessment for this published target and action."""
+    raw = preview.authorization_assessment
+    context = preview.lifecycle_context
+    if raw is None and context is None and preview.self_impact is None:
+        return None
+    # A fresh re-plan can match the stored digest even if this column no longer
+    # describes the published plan. Check it before relying on that comparison.
+    if isinstance(raw, dict) and raw.get("exact") is False and isinstance(context, dict):
+        target = context.get("target_unit")
+        facts = context.get("target_facts")
+        if (isinstance(target, str) and target and isinstance(facts, dict)
+                and facts.get("canonical_id") == target
+                and context.get("action") == preview.action
+                and preview.action in tuple(SystemdServiceAction)):
+            expected = AuthorizationAssessment.not_preflighted(
+                target, SystemdServiceAction(preview.action))
+            if raw == expected.as_dict():
+                return expected
+    raise RunRefused(
+        "preview_stale", "the published authorization assessment cannot be reconstructed",
+        {"preview_id": preview.preview_id,
+         "reasons": [{"code": "invalid_authorization_assessment", "detail": {}}]},
+    )
+
+
 def _plan_from_record(run: RunRecord) -> RunPlan:
     """The published plan, rebuilt from the row that stored it.
 
@@ -1069,11 +1114,7 @@ def _plan_from_record(run: RunRecord) -> RunPlan:
             provider=preview.verification_provider,
             condition=preview.verification_condition,
         ),
-        authorization=(
-            AuthorizationAssessment.from_dict(preview.authorization_assessment)
-            if preview.authorization_assessment is not None
-            else None
-        ),
+        authorization=_published_authorization(preview),
         lifecycle_context=(
             SystemdLifecycleContext.from_dict(preview.lifecycle_context)
             if preview.lifecycle_context is not None

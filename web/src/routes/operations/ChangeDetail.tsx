@@ -12,9 +12,17 @@
  * question from whether this write occurred.
  */
 import { Link, useParams } from 'react-router-dom';
+import { ApiError } from '@/api/client';
+import { reconcileMtu } from '@/api/interfaceManagement';
+import { profileOperation } from '@/api/operatorRecovery';
+import { ProfileRecovery } from './ProfileRecovery';
+import { runUrl } from '@/domain/recordLink';
+import { ChangeAudit } from './ChangeAudit';
+import { changeConfirmations } from './changeConfirmations';
+import { recordedEffect, recordedResult } from './recordEvidence';
+import { MtuRecovery, ReadFailure } from './MtuTrace';
 import { useRecovery } from '@/hooks/useRecovery';
 import { RecoveryPanel } from '@/components/composer/RecoveryPanel';
-import { RequestFailure } from '@/components/composer/RunComposer';
 import { Plate, PlateBody, PlateHead } from '@/components/primitives/Plate';
 import { KeyValue, KeyValueList } from '@/components/primitives/KeyValue';
 import { DataTable } from '@/components/primitives/DataTable';
@@ -25,8 +33,6 @@ import { Conclusion } from '@/components/semantic/Evidence';
 import { Empty } from '@/components/states/SurfaceState';
 import { PageHeader } from '../PageHeader';
 import {
-  changeResult,
-  hostEffect,
   mutationOutcome,
   verificationOutcome,
 } from '@/domain/vocabulary';
@@ -37,20 +43,40 @@ export function ChangeDetail(): JSX.Element {
   const { changeId = '' } = useParams();
   const controller = useRecovery(changeId);
   const change = controller.change;
-  if (!change) return <><PageHeader title="Change" back={{ to: '/operations', label: 'Operations' }} />{controller.readError ? <RequestFailure error={controller.readError} /> : <p role="status">Reading change…</p>}<button type="button" onClick={controller.refresh}>Refresh recorded status</button></>;
+  if (change && change.change_id !== changeId) return <p role="alert">The response did not match the requested Change.</p>;
+  const action = controller.actionError;
+  const deniedAction = action instanceof ApiError && (action.status === 401 || action.status === 403);
+  if (!change || controller.readDenied || deniedAction) return <>
+    <PageHeader title="Change" back={{ to: '/operations', label: 'Operations' }} />
+    {controller.readError ? <ReadFailure error={controller.readError} /> : deniedAction ? <ReadFailure error={action} /> :
+      <p role="status">{controller.reading ? 'Reading change…' : 'No matching Change available.'}</p>}
+    <button type="button" disabled={controller.reading} onClick={controller.refresh}>Refresh recorded status</button>
+  </>;
 
+  const confirmations = changeConfirmations(change, controller.data?.run ?? null);
+  const profile = change.change_kind === 'profile' || change.operation === profileOperation;
   return (
         <>
           <PageHeader
-            title={<span className="mono">{change.operation}</span>}
+            title={profile ? 'NetworkManager IPv4 change' : <span className="mono">{change.operation}</span>}
             back={{ to: '/operations', label: 'Operations' }}
             annotation={`Change ${change.change_id} on ${change.object_name}.`}
           >
-            <StatusPill semantic={changeResult(change.result)} token={change.result} />
-            <StatusPill semantic={hostEffect(change.host_effect)} />
+            <StatusPill semantic={recordedResult(change.result)} token={change.result} />
+            <StatusPill semantic={recordedEffect(change.host_effect)} />
           </PageHeader>
 
-          <RecoveryPanel key={change.change_id} change={change} controller={controller} />
+          {profile && change.result === 'in_flight' && <p>
+            <Link to={runUrl(change.run_id)}>Check the IPv4 timer and Keep this Change</Link>
+          </p>}
+          {profile && change.result !== 'in_flight' && <ProfileRecovery key={change.change_id} change={change} controller={controller} />}
+          <ChangeAudit change={change} confirmations={confirmations}
+            current={controller.readCurrent && !controller.reading && !controller.pending && !controller.readError} />
+
+          {profile ? null : change.operation === reconcileMtu
+            ? <MtuRecovery change={change} controller={controller} />
+            : <RecoveryPanel key={change.change_id} change={change} controller={controller}
+                retryGrant={confirmations.retryGrant} outstandingConflict={confirmations.outstandingConflict} />}
 
           {/* The ladder. Four questions, asked in order, never merged. */}
           <Plate className={styles.ladder}>
@@ -71,7 +97,7 @@ export function ChangeDetail(): JSX.Element {
                 <Rung
                   step="2"
                   question="Was the host effect proven?"
-                  pill={<StatusPill semantic={hostEffect(change.host_effect)} token={change.host_effect} />}
+                  pill={<StatusPill semantic={recordedEffect(change.host_effect)} token={change.host_effect} />}
                   detail={
                     change.host_mutated
                       ? 'host_mutated is true only for `written`; `write_unknown` is not a maybe-true here.'
@@ -92,7 +118,7 @@ export function ChangeDetail(): JSX.Element {
                 <Rung
                   step="4"
                   question="How did the change end?"
-                  pill={<StatusPill semantic={changeResult(change.result)} token={change.result} />}
+                  pill={<StatusPill semantic={recordedResult(change.result)} token={change.result} />}
                   detail={null}
                 />
               </div>
@@ -116,7 +142,8 @@ export function ChangeDetail(): JSX.Element {
                   <KeyValueList columns="auto">
                     <KeyValue label="Change kind"><Value value={change.change_kind} mono /></KeyValue>
                     <KeyValue label="Object"><Value value={change.object_name} mono /></KeyValue>
-                    {change.change_kind === 'field' ? (
+                    {profile ? <KeyValue label="Operation"><Value value={change.operation} mono /></KeyValue>
+                    : change.change_kind === 'field' ? (
                       <>
                         <KeyValue label="Field"><Value value={change.field} mono /></KeyValue>
                         <KeyValue label="Before">
@@ -136,7 +163,7 @@ export function ChangeDetail(): JSX.Element {
                     <KeyValue label="Created"><Value value={formatTimestamp(change.created_at)} /></KeyValue>
                     <KeyValue label="Finished"><Value value={formatTimestamp(change.finished_at)} /></KeyValue>
                     <KeyValue label="Run">
-                      <Link to={`/operations/runs/${change.run_id}`} className="mono">
+                      <Link to={runUrl(change.run_id)} className="mono">
                         {change.run_id}
                       </Link>
                     </KeyValue>
@@ -208,24 +235,28 @@ export function ChangeDetail(): JSX.Element {
               <Plate>
                 <PlateHead title="Rollback" level={3} />
                 <PlateBody>
-                  <KeyValueList>
+                  {!change.rollback ? <p>Rollback evidence unavailable.</p> : <KeyValueList>
                     <KeyValue label="Required">{change.rollback.required ? 'yes' : 'no'}</KeyValue>
                     <KeyValue label="Outcome">
-                      <StatusPill
+                      {change.rollback.outcome ? <StatusPill
                         semantic={mutationOutcome(change.rollback.outcome)}
                         size="sm"
-                        token={change.rollback.outcome ?? 'none attempted'}
-                      />
+                        token={change.rollback.outcome}
+                      /> : 'No outcome recorded'}
                     </KeyValue>
+                    {change.operation === reconcileMtu && <>
+                      <KeyValue label="Attempt">{change.rollback.attempt_id ?? 'not recorded'}</KeyValue>
+                      <KeyValue label="Dispatch">{change.rollback.dispatch_began_at ?? 'not recorded'}</KeyValue>
+                    </>}
                     <KeyValue label="Restores value">
                       <Value
                         value={formatTypedValue(change.rollback.restores_value)}
                         mono
-                        reason="an action has no inverse value to restore"
+                        reason="no restore value recorded"
                       />
                     </KeyValue>
                     <KeyValue label="Reason"><Value value={change.rollback.reason} mono /></KeyValue>
-                  </KeyValueList>
+                  </KeyValueList>}
                 </PlateBody>
               </Plate>
             </div>

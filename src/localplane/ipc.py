@@ -107,6 +107,8 @@ class Codec:
     #: string that happens to match.
     codes: Any = None
     params: Mapping[str, frozenset[str]] | None = None
+    # Opt in per method: older channels normalize falsy values to an empty object.
+    empty_object_methods: frozenset[str] = frozenset()
 
     # ------------------------------------------------------------------------- encoding
 
@@ -114,6 +116,8 @@ class Codec:
         if method not in self.methods:
             raise self._refuse(UNSUPPORTED_METHOD, f"unsupported method: {method!r}",
                                {"method": method, "supported": sorted(self.methods)})
+        if method in self.empty_object_methods and params is not None and params != {}:
+            raise self._refuse(INVALID_PARAMS, "this method accepts no parameters")
         return self._frame({
             self.envelope_key: self.version,
             "request_id": request_id,
@@ -161,6 +165,8 @@ class Codec:
             raise self._refuse(UNSUPPORTED_METHOD, f"unsupported method: {method!r}",
                                {"method": method, "supported": sorted(self.methods)})
 
+        if method in self.empty_object_methods and payload.get("params", {}) != {}:
+            raise self._refuse(INVALID_PARAMS, "this method accepts no parameters")
         params = payload.get("params") or {}
         if not isinstance(params, dict):
             raise self._refuse(INVALID_PARAMS, "params must be an object")

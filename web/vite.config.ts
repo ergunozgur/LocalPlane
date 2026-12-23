@@ -30,6 +30,8 @@ export default defineConfig({
   test: {
     globals: true,
     environment: 'jsdom',
+    // Keep jsdom's web transform for these Node suites instead of switching to SSR.
+    testTransformMode: { web: ['**/src/domain/{format,recordLink,vocabulary}.test.ts'] },
     setupFiles: ['./src/test/setup.ts'],
     css: false,
     include: ['src/**/*.test.{ts,tsx}'],

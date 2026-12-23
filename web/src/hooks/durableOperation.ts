@@ -7,15 +7,21 @@ export const WATCH_BUDGET = 20;
 interface View<T> {
   data: T | null;
   reading: boolean;
+  readCurrent: boolean;
   readError: Error | null;
+  // A retry clears readError immediately, but only an accepted GET can
+  // re-establish access to a previously denied snapshot.
+  readDenied: boolean;
   pending: string | null;
   actionError: Error | null;
+  rememberedActionError: Error | null;
   intents: string[];
   watchStopped: boolean;
 }
 interface Entry<T> {
   value: View<T>; listeners: Set<() => void>; attached: number;
   flight: Promise<void> | null; ticket: number; accepted: number;
+  missingBaseline: { data: T; error: Error } | null;
   timer: ReturnType<typeof setTimeout> | null; remaining: number; authFailed: boolean;
   refusedIntents: Map<string, number>;
 }
@@ -45,10 +51,15 @@ export function durableOperation<T>(options: {
   key: (id: string) => string;
   load: (id: string) => Promise<T>;
   compare: (next: T, held: T) => number;
+  matches?: (data: T, id: string, held: T | undefined, readIntents: readonly string[] | null) => boolean;
+  keepActionError?: (error: Error, data: T, id: string) => boolean;
+  keepActionErrorOnDiscardedRead?: boolean;
+  rememberActionError?: (error: Error, id: string) => boolean;
   watch: (value: View<T>) => boolean;
   onActionSettled?: () => void;
   preDispatchRefusal?: (cause: unknown, id: string) => boolean;
   recordNotFound?: (cause: unknown, id: string) => boolean;
+  keepOrderOnNotFound?: boolean;
 }) {
   const entries = new Map<string, Entry<T>>();
   const knownRefusal = (cause: unknown, id: string): boolean => preHandlerAuthRefusal(cause) || options.preDispatchRefusal?.(cause, id) === true;
@@ -60,7 +71,7 @@ export function durableOperation<T>(options: {
         intents = storedIntents(options.key(id));
       } catch { intents = ['retention-unavailable']; }
       const refusedIntents = new Map(intents.filter((intent) => intent.startsWith(REFUSAL_PREFIX)).map((marker) => [marker.slice(REFUSAL_PREFIX.length), 0]));
-      item = { value: { data: null, reading: true, readError: null, pending: null, actionError: null, intents, watchStopped: false }, listeners: new Set(), attached: 0, flight: null, ticket: 0, accepted: 0, timer: null, remaining: WATCH_BUDGET, authFailed: false, refusedIntents };
+      item = { value: { data: null, reading: true, readCurrent: false, readError: null, readDenied: false, pending: null, actionError: null, rememberedActionError: null, intents, watchStopped: false }, listeners: new Set(), attached: 0, flight: null, ticket: 0, accepted: 0, missingBaseline: null, timer: null, remaining: WATCH_BUDGET, authFailed: false, refusedIntents };
       entries.set(id, item);
     }
     return item;
@@ -69,14 +80,27 @@ export function durableOperation<T>(options: {
     item.value = { ...item.value, ...patch };
     item.listeners.forEach((listener) => listener());
   }
-  function accept(item: Entry<T>, data: T, ticket: number): boolean {
+  function matches(id: string, item: Entry<T>, data: T, readTicket?: number): boolean {
+    if (!options.matches) return true;
+    // Compare against the last accepted snapshot, even while a 404 hides it.
+    // Only a later GET can reconcile an intent refused before dispatch.
+    const held = item.value.data ?? item.missingBaseline?.data;
+    const readIntents = readTicket === undefined ? null : item.value.intents.filter((intent) => {
+      const refusedAt = item.refusedIntents.get(intent);
+      return refusedAt === undefined || readTicket <= refusedAt;
+    });
+    return options.matches(data, id, held, readIntents);
+  }
+  function accept(item: Entry<T>, data: T, ticket: number, fromRead: boolean): boolean {
     // A late action/read response must not resurrect a record after a newer
     // authoritative main-record absence. A subsequent fresh read may find it again.
     if (!item.value.data && ticket < item.accepted) return false;
-    const order = item.value.data ? options.compare(data, item.value.data) : 1;
+    const baseline = item.value.data ?? item.missingBaseline?.data;
+    const order = baseline ? options.compare(data, baseline) : 1;
     if (order > 0 || (order === 0 && ticket >= item.accepted)) {
       item.accepted = ticket;
-      update(item, { data });
+      item.missingBaseline = null;
+      update(item, { data, readCurrent: fromRead, readDenied: !fromRead && item.value.readDenied });
       return true;
     }
     return false;
@@ -117,21 +141,43 @@ export function durableOperation<T>(options: {
     if (item.flight) return item.flight;
     if (manual) { item.remaining = WATCH_BUDGET; item.authFailed = false; }
     const ticket = ++item.ticket;
-    update(item, { reading: true, readError: null, ...(manual ? { watchStopped: false } : {}) });
+    // Retaining a snapshot is not the same as accepting the next GET.
+    update(item, { reading: true, readCurrent: false, readError: null, ...(manual ? { watchStopped: false } : {}) });
     item.flight = (async () => {
       try {
         const data = await options.load(id);
-        if (accept(item, data, ticket)) reconcileRefusals(id, item, ticket);
-        if (manual && !knownRefusal(item.value.actionError, id)) update(item, { actionError: null });
+        if (!matches(id, item, data, ticket)) {
+          if (!item.value.data) throw new Error('The response did not match the requested record.');
+        } else {
+          const accepted = accept(item, data, ticket, true);
+          if (accepted) reconcileRefusals(id, item, ticket);
+          else if (item.missingBaseline) {
+            // A discarded read cannot resolve the last authoritative absence.
+            update(item, { readError: item.missingBaseline.error });
+          }
+          // By default a completed manual GET dismisses the generic alert,
+          // independently of whether it advanced the record or released a refusal.
+          const error = item.value.actionError;
+          if (manual && (accepted || !options.keepActionErrorOnDiscardedRead) && error &&
+            !knownRefusal(error, id) && !options.keepActionError?.(error, data, id)) {
+            update(item, { actionError: null });
+          }
+        }
       } catch (cause) {
         if (cause instanceof ApiError && cause.status === 401) item.authFailed = true;
         if (options.recordNotFound?.(cause, id)) {
           if (ticket >= item.accepted) {
             item.accepted = ticket;
-            // Absence invalidates the cached view, never the history of attempted writes.
-            update(item, { data: null, readError: errorOf(cause) });
+            // Absence clears the view, not the write intents or any required ordering baseline.
+            const error = errorOf(cause);
+            const baseline = item.value.data ?? item.missingBaseline?.data;
+            if (options.keepOrderOnNotFound && baseline) item.missingBaseline = { data: baseline, error };
+            update(item, { data: null, readError: error });
           }
-        } else update(item, { readError: errorOf(cause) });
+        } else {
+          const denied = cause instanceof ApiError && (cause.status === 401 || cause.status === 403);
+          update(item, { readError: errorOf(cause), readDenied: denied || item.value.readDenied });
+        }
       } finally {
         item.flight = null;
         update(item, { reading: false });
@@ -176,9 +222,14 @@ export function durableOperation<T>(options: {
         update(item, { intents });
       } catch { update(item, { actionError: new Error('Cannot retain the write attempt in this tab. No apply request was sent. No recovery or confirmation request was sent.') }); return; }
       const ticket = ++item.ticket;
-      update(item, { pending: name, actionError: null });
+      update(item, { pending: name, readCurrent: false, actionError: null });
       schedule(id);
-      try { accept(item, await request(), ticket); }
+      try {
+        const data = await request();
+        // A discarded response cannot prove delivery. Keep the intent and
+        // let the follow-up GET reconcile it just as with an older response.
+        if (matches(id, item, data)) accept(item, data, ticket, false);
+      }
       catch (cause) {
         if (cause instanceof ApiError && cause.status === 401) item.authFailed = true;
         if (knownRefusal(cause, id)) {
@@ -190,7 +241,9 @@ export function durableOperation<T>(options: {
             update(item, { intents });
           } catch { /* Without retained refusal proof the original intent stays blocked. */ }
         }
-        update(item, { actionError: errorOf(cause) });
+        const error = errorOf(cause);
+        // A later read can dismiss the request alert without erasing a delivery fact.
+        update(item, { actionError: error, ...(options.rememberActionError?.(error, id) ? { rememberedActionError: error } : {}) });
       } finally {
         update(item, { pending: null });
         // Reconcile the durable record and authoritative hold counts even on response loss.

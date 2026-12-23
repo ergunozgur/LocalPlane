@@ -82,6 +82,10 @@
   min-width: 0;
 }
 
+.main :where(:focus-visible) {
+  scroll-margin-block-start: calc(var(--sticky-height, var(--appbar-h)) + 4px);
+}
+
 /* The bar wraps rather than dropping anything: at narrow widths the host and the account
  * menu stay where they are and the navigation takes its own row. */
 /* The bar yields before navigation does, in stages: the account

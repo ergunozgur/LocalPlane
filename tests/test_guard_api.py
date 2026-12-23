@@ -206,6 +206,44 @@ def test_the_preview_says_the_guarded_path_is_the_only_write_path(wired):
     assert preview["confirmation"]["token_issued"] is False
 
 
+def test_wrong_route_host_blocks_both_paths_until_checked_again(wired, fake_root):
+    wired.observe()
+    wired.adopt()
+    wired.drift()
+    run = wired.plan()
+    assert run["preview"]["how"]["eligibility"] == "guarded"
+    assert wired.confirm(run).status_code == 200
+    api = wired.client
+    url = f"{API}/management-path"
+    original = api.get(url).json()
+    other = f"{API}/network/interfaces/{wired.object_id('eth1')}/protection"
+    assert api.get(other).json()["status"] == "clear"
+    machine = fake_root / "etc" / "machine-id"
+    identity = machine.read_text()
+    # Same process, transport, endpoint, route and ifindex; only the reply host changes.
+    machine.write_text("a" * 32 + "\n")
+    failed = api.post(url + "/observations/refresh").json()
+    assert failed["recorded"] and failed["host_id"] == original["host_id"]
+    path = failed["management_path"]
+    assert path["state"] == "unresolved" and path["object_id"] is None
+    assert path["evidence"]["route"]["reason"] == "route_host_mismatch"
+    assert path["evidence"]["route"]["oif_index"] is None
+    assert api.get(url).json()["evidence"] == path["evidence"]
+    for name in ("eth0", "eth1"):
+        protection = api.get(f"{API}/network/interfaces/{wired.object_id(name)}/protection").json()
+        assert protection["status"] == protection["management_path"] == "unknown"
+    preview = wired.plan()["preview"]
+    assert preview["how"]["eligibility"] == "blocked"
+    assert "management_path_unproven" in preview["how"]["blockers"]
+    refused = api.post(f"{API}/runs/{run['run_id']}/apply")
+    assert refused.status_code == 409
+    assert refused.json()["error"]["code"] == "preview_stale"
+    assert wired.mtu() == 1400 and not wired.timers.live
+    machine.write_text(identity)
+    assert api.get(url).json()["state"] == "unresolved"
+    assert api.post(url + "/observations/refresh").json()["management_path"]["state"] == "confirmed"
+
+
 def test_the_openapi_document_offers_no_way_to_name_a_path_a_command_or_a_deadline(wired):
     """Read out of the published contract, because that is what a caller reads.
 
@@ -229,23 +267,37 @@ def test_the_openapi_document_offers_no_way_to_name_a_path_a_command_or_a_deadli
     assert journal["required"] == ["acknowledge_sensitive"]
     assert journal.get("additionalProperties") is False
 
-    # Connectivity inputs name a diagnostic destination, never a guard's alternate path.
+    # Diagnostics and draft settings never supply an alternate path to the guard.
+    draft_fields = {"digest", "family", "changes"}
     for name, fields in {
         "RouteRequest": {"destination"},
         "DnsRequest": {"kind", "name", "record_type", "policy_digest"},
         "TcpRequest": {"kind", "address", "port", "policy_digest"},
+        "ProfileDraft": draft_fields,
+        "OperatorApplyRequest": {"preview_id", "expected_preview_digest", "accept_outcomes"},
+        "OperatorRetryRequest": {"expected_recovery_reason", "accept_outcomes"},
+        "OperatorReleaseRequest": {"expected_recovery_reason", "accept_outcomes", "note"},
+        "ProfileInspectRequest": {"expected_recovery_reason"},
+        "ProfileReleaseRequest": {"expected_recovery_reason", "accept_outcomes", "review_token"},
+        "ProfileFields": {"method", "addresses", "gateway", "ignore_auto_dns",
+                          "dns_servers", "route_metric", "routes"},
+        "ProfileRoute": {"destination", "gateway", "metric"},
     }.items():
         model = spec["components"]["schemas"][name]
         assert set(model["properties"]) == fields
         assert model.get("additionalProperties") is False
 
-    # Read from what a caller may *send*, which is the request bodies and nothing else.
-    # The prose on this API names an argv in order to say there is nowhere to put one, and
-    # a response may perfectly well report a route it observed; what must not exist is a
-    # property a request could carry.
+    # Preview and planning accept a draft. Its nested gateway and routes describe
+    # proposed settings, not guard inputs. Keep the top-level inventory exact.
+    preview = "/api/v1/network/interfaces/{object_id}/connectivity/profile/preview"
+    draft_ref = "#/components/schemas/ProfileDraft"
+    assert spec["paths"][preview]["post"]["requestBody"]["content"]["application/json"]["schema"] == {
+        "$ref": draft_ref}
+    assert spec["components"]["schemas"]["ProfileDraft"]["properties"]["changes"] == {
+        "$ref": "#/components/schemas/ProfileFields"}
     accepted: set[str] = set()
-    for methods in spec["paths"].values():
-        for operation in methods.values():
+    for path, methods in spec["paths"].items():
+        for method, operation in methods.items():
             body = (operation.get("requestBody") or {}).get("content") or {}
             for media in body.values():
                 schema = media.get("schema") or {}
@@ -255,18 +307,43 @@ def test_the_openapi_document_offers_no_way_to_name_a_path_a_command_or_a_deadli
                     if not ref:
                         continue
                     model = spec["components"]["schemas"][ref.rsplit("/", 1)[-1]]
-                    accepted |= set(model.get("properties") or {})
+                    properties = set(model.get("properties") or {})
+                    if properties & draft_fields:
+                        assert path in {preview, preview.removesuffix("preview") + "plan"}
+                        assert (method, ref) == ("post", draft_ref)
+                    if "observation_id" in properties:
+                        assert path in {
+                            "/api/v1/network/interfaces/{object_id}/operator-intent",
+                            "/api/v1/network/interfaces/{object_id}/radio",
+                            "/api/v1/network/interfaces/{object_id}/neighbours",
+                        }
+                    if "accept_outcomes" in properties:
+                        assert path in {
+                            "/api/v1/network/interfaces/{object_id}/operator-intent",
+                            "/api/v1/runs/{run_id}/operator-apply",
+                            "/api/v1/runs/{run_id}/profile-apply",
+                            "/api/v1/runs/{run_id}/profile-keep",
+                            "/api/v1/changes/{change_id}/recovery/operator-retry",
+                            "/api/v1/changes/{change_id}/recovery/operator-release",
+                            "/api/v1/changes/{change_id}/recovery/profile-release",
+                        }
+                    if "review_token" in properties:
+                        assert path in {"/api/v1/changes/{change_id}/recovery/profile-release",
+                                        "/api/v1/runs/{run_id}/profile-apply",
+                                        "/api/v1/runs/{run_id}/profile-keep"}
+                    accepted |= properties
 
-    assert accepted == {
+    assert accepted == draft_fields | {
         # adopt / release / revise / adopt-runtime / create-run
-        "expected_intent_id", "expected_version", "fields", "operation",
+        "expected_intent_id", "expected_version", "expected_next_version", "fields", "operation",
         # confirm / apply / keep / recovery
         "preview_id", "acknowledge", "acknowledge_object", "expected_preview_digest",
-        "note", "expected_recovery_reason",
+        "note", "expected_recovery_reason", "accept_outcomes", "review_token", "change_id",
         # Explicit read-only journal sensitivity consent; no query authority.
         "acknowledge_sensitive",
         # Numeric passive route and independently authorized typed diagnostic inputs.
         "destination", "kind", "name", "record_type", "policy_digest", "address", "port",
+        "observation_id",
     }
     for forbidden in ("backup_interface", "second_path", "probe_target", "watchdog_command",
                       "rollback_command", "timeout_action", "argv", "shell", "command",
@@ -375,6 +452,26 @@ def test_keeping_over_the_proven_path_succeeds_and_releases_the_guard(held):
     assert body["guard"]["reversal_outcome"] is None
     assert held.timers.live == []
     assert held.mtu() == 1500
+
+
+def test_missing_reply_host_cannot_disarm_an_existing_guard(held, monkeypatch):
+    client = held.app.state.context.client
+    observe = client.observe_route
+
+    def missing_host(destination):
+        reply = observe(destination)
+        del reply["host_id"]
+        return reply
+
+    monkeypatch.setattr(client, "observe_route", missing_host)
+    failed = held.client.post(f"{API}/management-path/observations/refresh").json()
+    assert failed["management_path"]["evidence"]["route"]["reason"] == "route_host_unverified"
+    run = f"{API}/runs/{held.run_id}"
+    refused = held.client.post(run + "/guard/keep", json={"acknowledge": True})
+    assert refused.status_code == 409
+    assert refused.json()["error"]["code"] == "guard_connection_not_proved"
+    assert held.client.get(run).json()["guard"]["phase"] == "armed"
+    assert len(held.timers.live) == 1
 
 
 def test_automation_that_cannot_prove_its_path_cannot_keep_a_guarded_change(held):

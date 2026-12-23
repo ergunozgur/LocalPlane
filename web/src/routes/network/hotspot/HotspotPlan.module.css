@@ -1,0 +1,11 @@
+.columns {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: var(--sp-4);
+}
+.columns > div { grid-column: span 6; min-width: 0; }
+.columns legend { width: 100%; }
+.columns fieldset > button { margin-top: 6px; max-width: 100%; }
+@container (max-width: 900px) {
+  .columns > div { grid-column: span 12; }
+}

@@ -1,19 +1,10 @@
 /**
  * One container, in the shared object workspace.
  *
- * `docker.container.lifecycle` is genuinely executable on this host — unlike systemd's, the
- * backend has an executor for it. This build still renders no start/stop/restart control,
- * because a correct one is the whole plan → confirm → apply → verify vertical and a button
- * without it would be exactly the fake success the product forbids.
+ * Lifecycle uses only the selected record. The backend has a Docker executor, but
+ * neither its availability on this host nor the operator's route follows from inventory.
  *
- * The Lifecycle tab exists anyway, and that is a rule of this interface rather than an
- * oversight: *a tunnel owned by another daemon still gets a Configure tab, because "there
- * is nothing to set, and here is why" is an answer worth showing*. A missing tab would
- * read as "Docker cannot do this", which is false.
- *
- * Two reads are deliberately kept off the Overview tab and off the list: the on-demand
- * resource sample and the log tail. Both are per-container calls, and both happen only when
- * an operator opens the tab that needs them.
+ * Usage, logs, init pressure and bind capacity require independent explicit reads.
  */
 import { useCallback } from 'react';
 import { useParams } from 'react-router-dom';
@@ -26,7 +17,7 @@ import { Tag } from '@/components/primitives/Chip';
 import { StatusPill } from '@/components/semantic/StatusPill';
 import { ManagementChip } from '@/components/semantic/SemanticGlyph';
 import { Value } from '@/components/semantic/UnknownValue';
-import { NotAssessed, Empty } from '@/components/states/SurfaceState';
+import { Empty } from '@/components/states/SurfaceState';
 import { ResourceView } from '@/components/states/ResourceView';
 import { ObjectWorkspace, ObjectColumns, type ObjectTab } from '@/components/object/ObjectWorkspace';
 import { ObjectRelationships } from '@/components/object/ObjectRelationships';
@@ -34,16 +25,7 @@ import { ScopeBar } from '@/components/layout/ScopeBar';
 import { ResourceUsage } from '@/components/semantic/ResourceUsage';
 import { ContainerLogPanel } from '@/components/semantic/ContainerLogPanel';
 import { Disclosure } from '@/components/semantic/Evidence';
-import {
-  containerGroupOf,
-  inventoryMembership,
-  LABEL_CONFIG_FILES,
-  LABEL_CONFIG_HASH,
-  LABEL_CONTAINER_NUMBER,
-  LABEL_PROJECT,
-  LABEL_SERVICE,
-  LABEL_WORKING_DIR,
-} from '@/domain/workloads';
+import { inventoryMembership, LABEL_PROJECT, LABEL_SERVICE } from '@/domain/workloads';
 import {
   humanise,
   containerHealth,
@@ -61,10 +43,19 @@ import {
   portTarget,
 } from '@/domain/container-networking';
 import { emptyMountsContext, reportedMountAccess } from '@/domain/container-mounts';
+import { CapacityPanel, PressurePanel } from './WorkloadEvidence';
+import { NetworkStack } from './NetworkStack';
+import { RecordedOrigin } from './RecordedOrigin';
+import { exactContainer, imageReference, projectName, recordedLabel, serviceName } from './originFields';
+import { StopImpact } from './StopImpact';
 import styles from './WorkloadDetail.module.css';
 
 export function WorkloadDetail(): JSX.Element {
   const { objectId = '' } = useParams();
+  return <ContainerDetail key={objectId} objectId={objectId} />;
+}
+
+function ContainerDetail({ objectId }: { objectId: string }): JSX.Element {
   const { resource } = useResource(
     `container:${objectId}`,
     useCallback((signal) => endpoints.container(objectId, { signal }), [objectId]),
@@ -72,7 +63,15 @@ export function WorkloadDetail(): JSX.Element {
   return (
     <ResourceView resource={resource} what="container" loadingLabel="Reading container…">
       {(data, meta) => {
-        const group = containerGroupOf(data);
+        if (data.object_id !== objectId || data.kind !== 'docker.container') {
+          return <Empty title="Container identity mismatch" explanation="The stored record does not match the requested object. Return to Workloads and check the inventory." />;
+        }
+        const attributable = exactContainer(data) && data.observation !== null;
+        const project = attributable ? recordedLabel(data.labels[LABEL_PROJECT], projectName)
+          : { text: null, reason: 'Unconfirmed' };
+        const service = attributable ? recordedLabel(data.labels[LABEL_SERVICE], serviceName).text : null;
+        const groupName = project.text ?? data.name;
+        const reference = imageReference(data.image.reference);
 
         const tabs: ObjectTab[] = [
           {
@@ -119,8 +118,8 @@ export function WorkloadDetail(): JSX.Element {
                           <KeyValue label="Object id">
                             <Tag title={data.object_id}>{data.object_id}</Tag>
                           </KeyValue>
-                          <KeyValue label="Image"><Value value={data.image.reference} mono /></KeyValue>
-                          <KeyValue label="Image digest"><Value value={data.image.image_id} mono /></KeyValue>
+                          <KeyValue label="Image reference"><Value value={reference} mono /></KeyValue>
+                          <KeyValue label="Engine image ID"><Value value={data.image.image_id} mono /></KeyValue>
                           <KeyValue label="Platform"><Value value={data.platform} mono /></KeyValue>
                           <KeyValue label="Created"><Value value={formatTimestamp(data.created_at)} /></KeyValue>
                           <KeyValue label="Ownership" hint={humanise(data.ownership.reason)}>
@@ -141,108 +140,26 @@ export function WorkloadDetail(): JSX.Element {
             id: 'lifecycle',
             label: 'Lifecycle',
             render: () => (
-              <ObjectColumns
-                main={
-                  <Plate>
-                    <PlateHead title="Lifecycle" level={3} meta="start, stop and restart" />
-                    <PlateBody>
-                      <NotAssessed title="No lifecycle control is offered in this console">
-                        LocalPlane can start, stop and restart containers through Docker&apos;s
-                        own API — a real capability, as systemd service lifecycle is now too.
-                        What this frontend does not yet have is the plan → confirm → apply →
-                        verify path that a lifecycle action must go through, and a control
-                        without it would be a button that claims an outcome it cannot prove. It
-                        is deferred deliberately, not missing by oversight.
-                      </NotAssessed>
-                    </PlateBody>
-                  </Plate>
-                }
+              <StopImpact
+                container={{
+                  ...data,
+                  // Keep the same display boundary on the way to saved labels.
+                  labels: { [LABEL_PROJECT]: project.text ?? '', [LABEL_SERVICE]: service ?? '' },
+                }}
+                refreshing={meta.refreshing}
               />
             ),
           },
           {
             id: 'declaration',
-            label: group.origin === 'compose' ? 'Declaration' : 'Labels',
+            label: project.text ? 'Declaration' : 'Labels',
             render: () => (
-              <ObjectColumns
-                main={
-                  <Plate>
-                    <PlateHead
-                      title={group.origin === 'compose' ? 'Project' : 'Declaration'}
-                      level={3}
-                      meta={
-                        group.origin === 'compose'
-                          ? 'what declared this container'
-                          : 'nothing declares this container'
-                      }
-                    />
-                    <PlateBody>
-                      {group.origin === 'compose' ? (
-                        <KeyValueList>
-                          <KeyValue label="Project">
-                            <Value value={data.labels[LABEL_PROJECT]} mono />
-                          </KeyValue>
-                          <KeyValue label="Service">
-                            <Value value={data.labels[LABEL_SERVICE]} mono />
-                          </KeyValue>
-                          <KeyValue label="Replica">
-                            <Value value={data.labels[LABEL_CONTAINER_NUMBER]} mono />
-                          </KeyValue>
-                          <KeyValue label="File">
-                            <Value value={data.labels[LABEL_CONFIG_FILES]} mono />
-                          </KeyValue>
-                          <KeyValue label="Working dir">
-                            <Value value={data.labels[LABEL_WORKING_DIR]} mono />
-                          </KeyValue>
-                          <KeyValue label="Config hash" hint="the declaration applied">
-                            <span className={styles.hash}>
-                              <Value value={data.labels[LABEL_CONFIG_HASH]} mono />
-                            </span>
-                          </KeyValue>
-                        </KeyValueList>
-                      ) : (
-                        <Empty
-                          title="Not declared"
-                          explanation="This container carries no compose labels, so LocalPlane has no declaration to compare it against. It is observed, not managed."
-                        />
-                      )}
-
-                      {/* The compose file itself is not readable from here, so there is no
-                          Observed ‖ Intended comparison to draw: LocalPlane holds the hash of
-                          a declaration, not its contents. Rendering the comparator with an
-                          empty right-hand column would state a comparison nobody made. */}
-                      <p className={styles.labelNote}>
-                        {group.origin === 'compose'
-                          ? 'LocalPlane records which declaration produced this container, not what that declaration said. There is no field-by-field comparison to show, because the file was never read.'
-                          : 'With nothing declared, nothing can disagree — this container has a health, but no reconciliation state.'}
-                      </p>
-
-                      <Disclosure summary="All kept labels" count={Object.keys(data.labels).length}>
-                        <p className={styles.labelNote}>
-                          The backend keeps a deliberate allowlist — compose metadata, OCI image
-                          metadata and a few named keys.
-                          {data.labels_dropped > 0
-                            ? ` ${data.labels_dropped} other label${data.labels_dropped === 1 ? ' was' : 's were'} dropped before this record was written.`
-                            : ''}
-                        </p>
-                        <KeyValueList>
-                          {Object.entries(data.labels).map(([key, value]) => (
-                            <KeyValue key={key} label={<span className="mono">{key}</span>}>
-                              <span className="mono">{value}</span>
-                            </KeyValue>
-                          ))}
-                        </KeyValueList>
-                      </Disclosure>
-                    </PlateBody>
-                  </Plate>
-                }
-              />
+              <RecordedOrigin container={data} observation={<ObservationPlate data={data} />} />
             ),
           },
           {
             id: 'networking',
             label: 'Networking',
-            count: data.networks.length,
             render: () => (
               <ObjectColumns
                 main={
@@ -290,6 +207,8 @@ export function WorkloadDetail(): JSX.Element {
                       </PlateBody>
                     </Plate>
 
+                    <NetworkStack subject={data} refreshing={meta.refreshing} />
+
                     <Plate>
                       <PlateHead title="Port records" level={3} meta="reported publication, not a reachability test" />
                       <DataTable
@@ -328,7 +247,10 @@ export function WorkloadDetail(): JSX.Element {
             count: data.mounts.length,
             render: () => (
               <ObjectColumns
-                main={<MountsPanel mounts={data.mounts} />}
+                main={<>
+                  <CapacityPanel data={data} />
+                  <MountsPanel mounts={data.mounts} />
+                </>}
                 side={<ObservationPlate data={data} />}
               />
             ),
@@ -339,12 +261,20 @@ export function WorkloadDetail(): JSX.Element {
             render: () => (
               <ObjectColumns
                 main={
-                  <Plate>
-                    <PlateHead title="Resource usage" level={3} meta="one sample, taken on demand" />
-                    <PlateBody>
-                      <ResourceUsagePanel key={data.object_id} objectId={data.object_id} />
-                    </PlateBody>
-                  </Plate>
+                  <>
+                    <Plate>
+                      <PlateHead title="Resource usage" level={3} meta="Docker stats · independent sample" />
+                      <PlateBody>
+                        <ResourceUsagePanel
+                          key={JSON.stringify([data.object_id, data.container_id, data.runtime.started_at,
+                            data.runtime.pid, data.runtime.restart_count,
+                            data.runtime.started_at ? null : data.observation?.observation_id])}
+                          objectId={data.object_id}
+                        />
+                      </PlateBody>
+                    </Plate>
+                    <PressurePanel data={data} />
+                  </>
                 }
               />
             ),
@@ -369,7 +299,7 @@ export function WorkloadDetail(): JSX.Element {
                   <Plate>
                     <PlateHead title="Logs" level={3} meta="what this container has written" />
                     <PlateBody>
-                      <ContainerLogPanel key={data.object_id} objectId={data.object_id} />
+                      <ContainerLogPanel objectId={data.object_id} containerId={data.container_id} />
                     </PlateBody>
                   </Plate>
                 }
@@ -384,11 +314,11 @@ export function WorkloadDetail(): JSX.Element {
               crumbs={[
                 { label: data.identity.value.slice(0, 12), to: '/' },
                 { label: 'workloads', to: '/workloads' },
-                { label: group.name, mono: true },
+                { label: groupName, mono: true },
                 // A one-service project names its service the same as itself. Saying it
                 // twice looks like a bug rather than like a hierarchy.
-                ...(group.service && group.service !== group.name
-                  ? [{ label: group.service, mono: true }]
+                ...(service && service !== groupName
+                  ? [{ label: service, mono: true }]
                   : []),
                 { label: data.short_id, mono: true },
               ]}
@@ -402,17 +332,17 @@ export function WorkloadDetail(): JSX.Element {
               mark={healthOf(data.health?.state)}
               observedAt={meta.fetchedAt}
               headline={
-                group.origin === 'compose'
-                  ? `Compose labels place this container in project ${group.name}${group.service ? ` as service ${group.service}` : ''}. This is provider grouping evidence, not LocalPlane Application identity.`
-                  : 'A standalone container. Nothing declares it to LocalPlane, so it is observed only.'
+                project.text
+                  ? `Compose labels place this container in project ${project.text}${service ? ` as service ${service}` : ''}. This is provider grouping evidence, not LocalPlane Application identity.`
+                  : `Compose project label: ${project.reason}. Whether a declaration exists is unknown.`
               }
               path={[
                 { label: 'workloads', to: '/workloads' },
-                ...(group.origin === 'compose'
-                  ? [{ label: group.name, to: `/workloads?group=${encodeURIComponent(group.name)}` }]
+                ...(project.text
+                  ? [{ label: project.text, to: `/workloads?group=${encodeURIComponent(project.text)}` }]
                   : []),
-                ...(group.service && group.service !== group.name
-                  ? [{ label: group.service }]
+                ...(service && service !== groupName
+                  ? [{ label: service }]
                   : []),
                 { prefix: 'container', label: data.short_id },
               ]}
@@ -429,7 +359,7 @@ export function WorkloadDetail(): JSX.Element {
                   <ManagementChip state={data.management.state} />
                 </>
               }
-              contextFact={<span className="mono">{data.image.reference}</span>}
+              contextFact={attributable && <span className="mono">{reference}</span>}
               tabs={tabs}
             />
           </>
@@ -501,23 +431,28 @@ function MountsPanel({ mounts }: { mounts: import('@/api/types').ContainerMount[
 
 /** Observation is context for whatever tab is open, so it sits beside the body. */
 function ObservationPlate({ data }: { data: import('@/api/types').DockerContainer }): JSX.Element {
+  // For an undated observation the API supplies response time and "never_observed".
+  const observedAt = data.observation && data.observation.age_seconds !== null
+    && data.observation.freshness !== 'never_observed'
+    ? formatTimestamp(data.observation.observed_at) : null;
   return (
     <Plate>
       <PlateHead title="Observation" level={3} meta="who read this, and when" />
       <PlateBody>
         {data.observation ? (
-            <KeyValueList>
-              <KeyValue label="Latest inventory">
-                <StatusPill semantic={inventoryMembership(data.observed_in_latest_sweep)} size="sm" />
-              </KeyValue>
-              <KeyValue label="Freshness">
-              <StatusPill semantic={freshnessOf(data.observation.freshness)} size="sm" />
+          <KeyValueList>
+            <KeyValue label="Latest inventory">
+              <StatusPill semantic={inventoryMembership(data.observed_in_latest_sweep)} size="sm" />
+            </KeyValue>
+            <KeyValue label="Freshness">
+              <StatusPill semantic={freshnessOf(observedAt ? data.observation.freshness : null)} size="sm" />
             </KeyValue>
             <KeyValue label="Provider" hint={data.observation.provider_version}>
               <Value value={data.observation.provider} mono />
             </KeyValue>
-            <KeyValue label="Observed at">
-              <Value value={formatTimestamp(data.observation.observed_at)} />
+            <KeyValue label="Observed at">{observedAt ?? 'Time unknown'}</KeyValue>
+            <KeyValue label="Coverage">
+              {data.observation.fidelity} observation · gaps reported: {data.observation.gaps.length}
             </KeyValue>
           </KeyValueList>
         ) : (

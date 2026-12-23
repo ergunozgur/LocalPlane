@@ -12,6 +12,11 @@ function counters(value: StorageCounters | null): boolean {
     && BigInt(value.available) + BigInt(value.reserved) === BigInt(value.free);
 }
 
+export function validCapacity(bytes: StorageCounters | null, inodes: StorageCounters | null): boolean {
+  return counters(bytes) && counters(inodes) && (!inodes || (inodes.total !== '0'
+    && ![inodes.total, inodes.free, inodes.available].some((n) => n === '4294967295' || n === '18446744073709551615')));
+}
+
 /** Reject unreadable evidence before it can render a ratio or bind a row selection. */
 export function storageResponse(value: StorageObservation): StorageObservation {
   const fail = (): never => { throw new ApiError({ kind: 'malformed', path: '/storage/filesystems/observe', message: 'The backend returned unreadable filesystem evidence.' }); };
@@ -32,9 +37,7 @@ export function storageResponse(value: StorageObservation): StorageObservation {
         || !['mountpoint', 'root', 'filesystem', 'device', 'reason', 'inode_reason', 'backing_reason'].every((key) => typeof mount[key as keyof typeof mount] === 'string')
         || typeof mount.read_only !== 'boolean' || (mount.backing_name !== null && typeof mount.backing_name !== 'string')
         || !['observed', 'unsupported', 'unavailable', 'changed'].includes(mount.status)
-        || !counters(mount.bytes) || !counters(mount.inodes)) fail();
-    if (mount.inodes && (mount.inodes.total === '0' || [mount.inodes.total, mount.inodes.free, mount.inodes.available]
-      .some((n) => n === '4294967295' || n === '18446744073709551615'))) fail();
+        || !validCapacity(mount.bytes, mount.inodes)) fail();
     if (mount.status === 'observed') {
       if (!['ext4', 'xfs'].includes(mount.filesystem) || mount.bytes === null || ['busy', 'unavailable'].includes(value.status)) fail();
     } else if (mount.bytes !== null || mount.inodes !== null || mount.backing_name !== null) fail();

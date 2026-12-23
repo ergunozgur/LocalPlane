@@ -15,7 +15,9 @@
  * a wide display should carry more rows and more columns, not the same narrow column with
  * larger margins. Prose blocks keep their own max-width so line length stays readable.
  */
+import { useLayoutEffect, useRef } from 'react';
 import { NavLink, Outlet } from 'react-router-dom';
+import { StorageTransfer } from '@/routes/storage/StorageTransfer';
 import { DomainNav, type Domain } from './DomainNav';
 import { useEstateCounts } from '@/hooks/useEstateCounts';
 import { AppearanceSelect } from './AppearanceSelect';
@@ -33,10 +35,8 @@ import styles from './AppShell.module.css';
 /**
  * The domains, and what each contains.
  *
- * Only real destinations appear. Uplinks, Routes, DNS, Firewall, Neighbours and
- * Traffic belong under Network, and Kernel, Packages, Users, Logs and Time under System;
- * none has a backend contract in this build, and a menu entry leading nowhere is worse than
- * an absent one. The first entry of each domain is that domain's own surface.
+ * Only real destinations appear. The first entry of each domain is that
+ * domain's own surface. Section links and Search expose its deeper views.
  */
 function DOMAINS(counts: ReturnType<typeof useEstateCounts>): readonly Domain[] {
   return [
@@ -161,6 +161,43 @@ function DOMAINS(counts: ReturnType<typeof useEstateCounts>): readonly Domain[] 
 
 export function AppShell(): JSX.Element {
   const counts = useEstateCounts();
+  const barRef = useRef<HTMLElement>(null);
+  const mainRef = useRef<HTMLElement>(null);
+
+  useLayoutEffect(() => {
+    const bar = barRef.current!;
+    const main = mainRef.current!;
+    let frame = 0;
+    // A wrapped bar can cover a control that is already inside the viewport.
+    // Check after native Tab scrolling, without moving focus or scrolling a menu.
+    function reveal(event?: FocusEvent) {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const target = document.activeElement;
+        if (!main.contains(target) || !target?.matches(':focus-visible')) return;
+        const rect = target.getBoundingClientRect();
+        const edge = bar.getBoundingClientRect().bottom + 4; // outline and offset
+        // On entry show the top even for a table taller than the viewport.
+        // A subsequent resize must not reset a reader deep in that table.
+        if (rect.top < edge && rect.bottom > 0 && (event || rect.top >= 0 || rect.height <= window.innerHeight - edge)) {
+          window.scrollBy(0, rect.top - edge);
+        }
+      });
+    }
+    function measure() {
+      main.style.setProperty('--sticky-height', `${bar.getBoundingClientRect().height}px`);
+      reveal();
+    }
+    measure();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
+    observer?.observe(bar, { box: 'border-box' });
+    main.addEventListener('focusin', reveal);
+    return () => {
+      observer?.disconnect();
+      main.removeEventListener('focusin', reveal);
+      cancelAnimationFrame(frame);
+    };
+  }, []);
 
   return (
     <div className={styles.shell}>
@@ -168,7 +205,7 @@ export function AppShell(): JSX.Element {
         Skip to content
       </a>
 
-      <header className={styles.appbar}>
+      <header ref={barRef} className={styles.appbar}>
         <div className={styles.barLeft}>
           <NavLink to="/" className={styles.brand ?? ''} title="LocalPlane — Overview">
             Local<i>Plane</i>
@@ -185,8 +222,8 @@ export function AppShell(): JSX.Element {
         </div>
       </header>
 
-      <main id="main" className={styles.main}>
-        <Outlet />
+      <main ref={mainRef} id="main" className={styles.main}>
+        <StorageTransfer><Outlet /></StorageTransfer>
       </main>
     </div>
   );

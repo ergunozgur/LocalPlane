@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event';
 import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
 import { UnitDetail } from './UnitDetail';
+import { refreshAll } from '@/hooks/useResource';
 import { RunDetail } from '../operations/RunDetail';
 import { BACKEND, stubBackend, urlOf } from '@/test/backend';
 import type { Run, SystemdUnit, SystemdUnitList, SystemdRelationship } from '@/api/types';
@@ -118,6 +119,154 @@ describe('incoming systemd references', () => {
   });
 });
 
+describe('timer and target evidence', () => {
+  const sweep = { ...list.last_sweep!, capability: 'systemd.units.observe', provider: 'systemd' };
+  const trigger = { ...relation, kind: 'Triggers', group: 'activation' };
+  const timer: SystemdUnit = {
+    ...base, object_id: 'obj_timer', canonical_id: 'nightly.timer', names: null, unit_type: 'timer',
+    service: null, relationships: [trigger], sub_state: 'waiting',
+    observation: { ...base.observation!, observation_id: 'obs_timer' },
+    timer: {
+      unit: base.canonical_id, result: 'success', persistent: false, accuracy_usec: 500000,
+      randomized_delay_usec: 0, fixed_random_delay: true, last_trigger_usec: 0,
+      last_trigger_usec_monotonic: null, next_elapse_usec_realtime: null, next_elapse_usec_monotonic: 6000000,
+    },
+  };
+  const failed: SystemdUnit = {
+    ...base, active_state: 'failed', sub_state: 'failed', invocation_id: 'inv_target',
+    service: { ...base.service!, result: 'exit-code', exec_main_code: 1, exec_main_status: 42 },
+  };
+
+  function open(target = failed, row = timer, selected = timer) {
+    stubBackend({
+      '/api/v1/systemd/units': { ...list, last_sweep: sweep, count: 2, units: [row, target] },
+      '/api/v1/systemd/units/obj_timer': {
+        incoming_references: {
+          host_id: list.host_id, last_inventory_sweep: sweep, inventory_freshness: 'current',
+          excluded_ambiguous_count: 0, references: [],
+        },
+        ...selected,
+      },
+      '/api/v1/systemd/units/obj_unit': target,
+    });
+    mount('/system/obj_timer');
+  }
+
+  it.each(['current', 'stale', 'never_observed'] as const)('shows only a real timer observation time for %s', async (freshness) => {
+    const stamp = '2026-08-27T21:46:30.000Z';
+    const selected = {
+      ...timer,
+      observation: {
+        ...timer.observation!, freshness, observed_at: stamp,
+        age_seconds: freshness === 'never_observed' ? null : 31,
+      },
+    };
+    open(failed, selected, selected);
+    const panel = await screen.findByRole('tabpanel', { name: 'Timer' });
+    if (freshness === 'never_observed') {
+      expect(within(panel).getByRole('img', { name: 'Timer observation time unknown' })).toBeVisible();
+      expect(panel).not.toHaveTextContent(stamp);
+    } else {
+      expect(panel).toHaveTextContent(`Observed at${stamp}`);
+    }
+  });
+
+  it('keeps schedule and failure distinct, opens the exact target and journal, and returns without reading logs', async () => {
+    open();
+    const journal = await screen.findByRole('link', { name: 'Open service journal' });
+    expect(journal).toHaveAttribute('href', '/system/obj_unit?fromTimer=obj_timer&tab=journal');
+    const panel = screen.getByRole('tabpanel', { name: 'Timer' });
+    expect(panel).toHaveTextContent('Last triggerUnknown');
+    expect(panel).not.toHaveTextContent(/has not fired|1970/);
+    expect(panel).toHaveTextContent('Monotonic: 6000000 µs');
+    expect(panel).toHaveTextContent('Persistentno');
+    expect(panel).toHaveTextContent('500 ms');
+    expect(panel).toHaveTextContent('Random delay0 µs');
+    expect(panel).toHaveTextContent('Timer resultsuccess');
+    expect(panel).toHaveTextContent('Service resultexit-code');
+    expect(panel).toHaveTextContent('exited (status 42)');
+    expect(panel).toHaveTextContent('inv_target');
+    expect(vi.mocked(fetch).mock.calls.some(([input]) => urlOf(input).endsWith('/obj_unit'))).toBe(false);
+    await userEvent.click(within(panel).getByRole('link', { name: base.canonical_id }));
+    await screen.findByRole('heading', { name: 'Execution diagnosis' });
+    await userEvent.click(screen.getByRole('link', { name: 'Back to timer' }));
+    await userEvent.click(await screen.findByRole('link', { name: 'Open service journal' }));
+    await screen.findByRole('button', { name: /acknowledge and read/i });
+    await userEvent.click(screen.getByRole('link', { name: 'Back to timer' }));
+    await screen.findByRole('link', { name: 'Open service journal' });
+    expect(vi.mocked(fetch).mock.calls.some(([input]) => urlOf(input).includes('/journal'))).toBe(false);
+  });
+
+  it('does not infer a restart from an active invocation and two boot-relative times', async () => {
+    const fired = { ...timer, timer: { ...timer.timer!, last_trigger_usec_monotonic: 5000 } };
+    open({ ...base, service: { ...base.service!, exec_main_start_timestamp_monotonic: 1000 } }, fired, fired);
+    await screen.findByText(/already active unit need not restart/);
+    expect(screen.getByText('Monotonic: 5000 µs')).toBeVisible();
+    expect(screen.getByText('Monotonic: 1000 µs')).toBeVisible();
+    expect(screen.getByText('inv_1')).toBeVisible();
+    expect(screen.getByText(/do not prove this timer started a new run/)).toBeVisible();
+  });
+
+  it('keeps an inactive oneshot result when invocation and exit evidence are missing', async () => {
+    open({ ...base, active_state: 'inactive', sub_state: 'dead', invocation_id: null,
+      service: { ...base.service!, type: 'oneshot', result: 'success' } });
+    await screen.findByText(/oneshot can be inactive/);
+    expect(screen.getByRole('tabpanel')).toHaveTextContent('Service resultsuccess');
+  });
+
+  it('does not explain a missing unit file as a normal oneshot exit', async () => {
+    open({ ...base, load_state: 'not-found', active_state: 'inactive', sub_state: 'dead', invocation_id: null,
+      service: { ...base.service!, type: 'oneshot', result: 'success' } });
+    await screen.findByText('not-found');
+    const panel = screen.getByRole('tabpanel');
+    expect(panel).toHaveTextContent('Service resultsuccess');
+    expect(panel).not.toHaveTextContent(/oneshot can be inactive/);
+    expect(panel).toHaveTextContent(/do not prove this timer started a new run/);
+  });
+
+  it('retains invocation evidence even without service facts or a Journal tab', async () => {
+    open({ ...failed, service: null });
+    await screen.findByText('inv_target');
+    expect(screen.getByText('Unavailable without service facts')).toBeVisible();
+    expect(screen.queryByRole('link', { name: 'Open service journal' })).toBeNull();
+  });
+
+  it('withholds a stale target even in Relationships and restores it on a matching reread', async () => {
+    open({ ...failed, observation: { ...failed.observation!, freshness: 'stale' } });
+    await screen.findByText(/Stale target observation/);
+    await userEvent.click(screen.getByRole('tab', { name: /Relationships/ }));
+    expect(screen.queryByRole('link', { name: base.canonical_id })).toBeNull();
+    await userEvent.click(screen.getByRole('tab', { name: 'Timer' }));
+    stubBackend({
+      '/api/v1/systemd/units': { ...list, last_sweep: sweep, count: 2, units: [timer, failed] },
+      '/api/v1/systemd/units/obj_timer': timer,
+    });
+    act(refreshAll);
+    await screen.findByRole('link', { name: 'Open service journal' });
+    expect(screen.getByRole('tabpanel')).toHaveTextContent('Service resultexit-code');
+    expect(screen.getByText(/do not prove this timer started a new run/)).toBeVisible();
+  });
+
+  it.each<[string, SystemdUnit, SystemdUnit, SystemdUnit]>([
+    ['different timer observation', failed, { ...timer, observation: base.observation }, timer],
+    ['different timer ID', failed, { ...timer, object_id: 'other' }, timer],
+    ['different edge', failed, { ...timer, relationships: [{ ...trigger, target_object_id: 'other' }] }, timer],
+    ['different host', failed, timer, { ...timer, incoming_references: {
+      ...detail.incoming_references!, host_id: 'other', inventory_freshness: 'current',
+    } }],
+    ['stale target', { ...failed, observation: { ...failed.observation!, freshness: 'stale' } }, timer, timer],
+    ['retained target', { ...failed, observed_in_latest_sweep: false }, timer, timer],
+    ['targeted read', { ...failed, observation: { ...failed.observation!, sweep_id: 'other' } }, timer, timer],
+  ])('does not pair a %s', async (_, target, row, selected) => {
+    open(target, row, selected);
+    await waitFor(() => expect(screen.getByRole('tabpanel')).not.toHaveTextContent('Reading unit inventory'));
+    expect(screen.getByRole('tabpanel')).toHaveTextContent('Target state and outcome unknown');
+    expect(screen.getByRole('tabpanel')).not.toHaveTextContent(/exit-code|inv_target/);
+    expect(screen.queryByRole('link', { name: base.canonical_id })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Open service journal' })).toBeNull();
+  });
+});
+
 describe('service execution diagnosis', () => {
   it('requires a deliberate journal read, links to the same service Lifecycle tab, and never creates a Run', async () => {
     const journal = {
@@ -156,7 +305,7 @@ describe('service execution diagnosis', () => {
     run.object_name = base.canonical_id;
     run.preview.what = { ...run.preview.what, object_id: base.object_id, object_name: base.canonical_id };
     run.state = 'preview';
-    run.preview.how = { ...run.preview.how, availability: 'available', eligibility: 'eligible', blockers: [], note: 'Eligible service action.' };
+    run.preview.how = { ...run.preview.how, provider: 'systemd', availability: 'available', eligibility: 'eligible', blockers: [], note: 'Eligible service action.' };
     run.preview.protection = { ...run.preview.protection, status: 'clear', unresolved: [], missing_evidence: [] };
     run.preview.validity = { state: 'current', as_of: '2026-11-01T00:00:00Z', reasons: [] };
     run.preview.confirmation = { ...run.preview.confirmation, required: true, method: 'acknowledge', satisfiable: true, satisfied: false, unsatisfiable_reason: null };
@@ -168,22 +317,22 @@ describe('service execution diagnosis', () => {
       if (path === '/api/v1/systemd/units') return new Response(JSON.stringify(list));
       if (path === '/api/v1/systemd/units/obj_unit/journal') return new Response(JSON.stringify(journal));
       if (path === '/api/v1/runs' && init?.method === 'POST') return new Response(JSON.stringify(current), { status: 201 });
-      if (path === '/api/v1/runs/run_incident/confirm') {
+      if (path === '/api/v1/runs/run_incident/operator-apply') {
         current = {
           ...current,
           preview: { ...current.preview, confirmation: { ...current.preview.confirmation, satisfied: true } },
           confirmation: {
             confirmation_id: 'confirmation', preview_id: current.preview.preview_id, preview_digest: current.preview.preview_digest,
-            required_method: 'acknowledge', method: 'acknowledge', typed_statement: null, policy: '', source: 'authenticated_request',
-            satisfied_at: '2026-11-01T00:00:01Z', consumed: false, consumed_at: null, consumed_by_attempt_id: null,
+            required_method: 'acknowledge', method: 'acknowledge', typed_statement: null,
+            policy: 'operator-choice/1', source: 'authenticated_request',
+            satisfied_at: '2026-11-01T00:00:01Z', consumed: true, consumed_at: '2026-11-01T00:00:01Z', consumed_by_attempt_id: 'decision',
           },
         };
-        return new Response(JSON.stringify(current));
-      }
-      if (path === '/api/v1/runs/run_incident/apply') {
         current = {
-          ...current, state: 'recovery_required', host_effect: 'written', change_id: 'change_incident',
+          ...current, state: 'recovery_required', host_effect: 'written', host_mutated: true, change_created: true, change_id: 'change_incident',
           change: {
+            run_id: current.run_id, change_id: 'change_incident', preview_id: current.preview.preview_id,
+            host_id: current.host_id, object_id: current.object_id, object_name: current.object_name, operation: current.operation,
             result: 'recovery_required', mutation: { outcome: 'written', reason: 'provider completed dispatch' },
             verification: { outcome: 'mismatch' }, recovery: { reason: 'verification mismatch; no automatic retry or rollback is available' },
           } as Run['change'],
@@ -214,23 +363,20 @@ describe('service execution diagnosis', () => {
     expect(JSON.parse(planned.init?.body as string)).toEqual({ operation: { type: 'systemd.service.restart', object_id: base.object_id } });
 
     await userEvent.click(await screen.findByRole('link', { name: /Open Composer/ }));
-    await userEvent.click(await screen.findByRole('checkbox'));
-    await userEvent.click(screen.getByRole('button', { name: 'Confirm preview' }));
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Apply approved preview' })).toBeEnabled());
-    const confirmation = requests.find(({ path }) => path.endsWith('/confirm'))!;
-    expect(JSON.parse(confirmation.init?.body as string)).toEqual({ preview_id: run.preview.preview_id, expected_preview_digest: run.preview.preview_digest, acknowledge: true });
-    await userEvent.click(screen.getByRole('button', { name: 'Apply approved preview' }));
+    await userEvent.click(await screen.findByRole('button', { name: `Apply restart to ${base.canonical_id}` }));
+    const decision = requests.find(({ path }) => path.endsWith('/operator-apply'))!;
+    expect(JSON.parse(decision.init?.body as string)).toEqual({ preview_id: run.preview.preview_id, expected_preview_digest: run.preview.preview_digest, accept_outcomes: true });
     expect(await screen.findByText(/Recorded state: recovery_required/)).toBeInTheDocument();
     expect(screen.getByLabelText('Recorded outcome')).toHaveTextContent('Change result: recovery_required · Mutation: written · Verification: mismatch');
     expect(screen.getByLabelText('Recorded outcome')).toHaveTextContent('no automatic retry or rollback is available');
-    expect(requests.filter(({ path }) => path.endsWith('/apply'))).toHaveLength(1);
+    expect(requests.filter(({ path }) => path.endsWith('/operator-apply'))).toHaveLength(1);
 
     await userEvent.click(screen.getByRole('link', { name: 'Close Composer' }));
     await userEvent.click(await screen.findByRole('link', { name: 'Reopen retained Run' }));
     expect(await screen.findByText(/Recorded state: recovery_required/)).toBeInTheDocument();
     expect(screen.getByLabelText('Recorded outcome')).toHaveTextContent('no automatic retry or rollback is available');
     expect(requests.filter(({ path, init }) => path === '/api/v1/runs' && init?.method === 'POST')).toHaveLength(1);
-    expect(requests.filter(({ path }) => path.endsWith('/apply'))).toHaveLength(1);
+    expect(requests.filter(({ path }) => path.endsWith('/operator-apply'))).toHaveLength(1);
     expect(requests.every(({ path }) => path.startsWith('/api/v1/'))).toBe(true);
   });
 

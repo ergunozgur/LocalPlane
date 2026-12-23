@@ -12,14 +12,15 @@
  * present, because "nothing is retained" and "protection unknown" are answers an operator
  * must be able to reach, not absences to be assembled away.
  */
-import { useCallback } from 'react';
-import { useParams } from 'react-router-dom';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { endpoints } from '@/api/endpoints';
-import { optional, useResource } from '@/hooks/useResource';
-import { Plate, PlateBody, PlateHead, PlateSection } from '@/components/primitives/Plate';
+import type { NetworkInterface, ReconciliationResult } from '@/api/types';
+import { optional, useResource, type Resource } from '@/hooks/useResource';
+import { Plate, PlateBody, PlateFoot, PlateHead, PlateSection } from '@/components/primitives/Plate';
+import { Comparator } from '@/components/semantic/Comparator';
 import { KeyValue, KeyValueList } from '@/components/primitives/KeyValue';
 import { DataTable } from '@/components/primitives/DataTable';
-import { Tag } from '@/components/primitives/Chip';
 import { StatusPill } from '@/components/semantic/StatusPill';
 import { ConfidenceLadder, ManagementChip, ReconciliationChip } from '@/components/semantic/SemanticGlyph';
 import { Value } from '@/components/semantic/UnknownValue';
@@ -39,10 +40,17 @@ import {
   protection as protectionOf,
   sourceStatus,
 } from '@/domain/vocabulary';
-import { addressLifetimeState, formatAddressLifetime, formatBytes, formatCount, formatTimestamp } from '@/domain/format';
+import { addressLifetimeState, formatAddressLifetime, formatBytes, formatCount, formatTimestamp, formatTypedValue } from '@/domain/format';
 import { inventoryMembership } from '@/domain/inventory';
 import { ConnectivityWorkspace } from './ConnectivityWorkspace';
-import { useConnectivity } from './useConnectivity';
+import { InterfaceControls } from './InterfaceControls';
+import { accessLost, useConnectivity, type ConnectivityController } from './useConnectivity';
+import { ConfigureWorkspace, InterfaceTabLink } from './ConfigureWorkspace';
+import { RadioWorkspace } from './RadioWorkspace';
+import { exact } from './trafficPair';
+import { TrafficChart, type ChartView } from './TrafficChart';
+import { useTrafficHistory } from './trafficHistory';
+import { useRadio } from './useRadio';
 import styles from './InterfaceDetail.module.css';
 
 export function InterfaceDetail(): JSX.Element {
@@ -91,10 +99,37 @@ export function InterfaceDetail(): JSX.Element {
     'management-path',
     useCallback((signal) => endpoints.managementPath({ signal }), []),
   );
+  const denied = [iface, managementPath, protection, provenance, evidence, intent, reconciliation, intentHistory, interfaces]
+    .some(read => read.status === 'failed' && accessLost(read.error));
+  const rejectProfile = useProfileBoundary(connectivity, denied);
+  const [params] = useSearchParams();
+  const [chart, setChart] = useState<ChartView>({});
+  const selected = iface.status === 'success' && iface.data.object_id === objectId ? iface.data : null;
+  const matches = interfaces.status === 'success' ? interfaces.data.interfaces.filter(row => row.object_id === objectId) : [];
+  const host = !denied && interfaces.status === 'success' && matches.length === 1 ? interfaces.data.host_id : undefined;
+  const observedHost = selected && selected.observation?.observation_id === matches[0]?.observation?.observation_id
+    ? host : undefined;
+  const radio = useRadio(objectId, observedHost);
+  const history = useTrafficHistory(selected?.statistics ? host : undefined, params.get('tab') === 'traffic');
+  const workspace = useRef<HTMLDivElement>(null);
+  const tab = params.get('tab');
+  const entered = useRef<{ objectId: string; tab: string | null }>();
+  useLayoutEffect(() => {
+    if (!selected || (entered.current?.objectId === objectId && entered.current.tab === tab)) return;
+    entered.current = { objectId, tab };
+    // Panel links and Back can remove the focused control. Respect focus moved
+    // elsewhere during the read and leave ordinary evidence updates alone.
+    const active = document.activeElement;
+    const tabs = workspace.current?.querySelector('[role="tablist"]');
+    if (active === document.body || tabs?.contains(active)) {
+      tabs?.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus();
+    }
+  }, [objectId, selected, tab]);
 
   return (
     <ResourceView resource={iface} what="interface" loadingLabel="Reading interface…">
       {(data, meta) => {
+        if (data.object_id !== objectId) return <p role="alert">Interface identity does not match this address.</p>;
         // The protection verdict decides whether the tab is flagged and whether the head
         // carries it. It is read here rather than only inside the panel because a guarded
         // object must say so before an operator opens anything.
@@ -105,73 +140,74 @@ export function InterfaceDetail(): JSX.Element {
             id: 'overview',
             label: 'Overview',
             render: () => (
-              <ObjectColumns
-                main={
-                  <>
-                    <Plate>
-                      <PlateHead title="Link" level={3} meta="what the kernel reports" />
-                      <PlateBody>
-                        <KeyValueList columns="auto">
-                          <KeyValue label="Operstate"><Value value={data.link?.operstate} mono /></KeyValue>
-                          <KeyValue label="Admin up">
-                            <Value
-                              value={data.link?.admin_up === null || data.link?.admin_up === undefined ? null : data.link.admin_up ? 'up' : 'down'}
-                              mono
-                            />
-                          </KeyValue>
-                          <KeyValue label="Carrier">
-                            <Value
-                              value={data.link?.carrier === null || data.link?.carrier === undefined ? null : data.link.carrier ? 'yes' : 'no'}
-                              mono
-                              reason="the kernel refuses this read while the link is administratively down"
-                            />
-                          </KeyValue>
-                          <KeyValue label="MTU"><Value value={data.link?.mtu} mono /></KeyValue>
-                          <KeyValue label="MAC"><Value value={data.link?.mac_address} mono /></KeyValue>
-                          <KeyValue label="Speed" hint={data.link?.speed_mbps ? 'Mbps' : undefined}>
-                            <Value value={data.link?.speed_mbps} mono reason="the kernel does not know it" />
-                          </KeyValue>
-                          <KeyValue label="Duplex"><Value value={data.link?.duplex} mono /></KeyValue>
-                          <KeyValue label="Link kind"><Value value={data.link?.link_kind} mono /></KeyValue>
-                          <KeyValue label="ifindex"><Value value={data.link?.ifindex} mono /></KeyValue>
-                          <KeyValue label="Master"><Value value={data.link?.master} mono /></KeyValue>
-                        </KeyValueList>
-                      </PlateBody>
-                    </Plate>
-
-                    <Plate>
-                      <PlateHead title="Identity" level={3} meta="how LocalPlane knows this is the same interface" />
-                      <PlateBody>
-                        <KeyValueList columns="auto">
-                          <KeyValue label="Object id">
-                            <Tag title={data.object_id}>{data.object_id}</Tag>
-                          </KeyValue>
-                          <KeyValue label="Kind"><Value value={data.interface_kind} mono /></KeyValue>
-                          <KeyValue label="Identity basis" hint={data.identity.confidence}>
-                            <span className={styles.confidenceRow}>
-                              <Value value={data.identity.basis} mono />
-                              {/* Confidence is published, so it is drawn as well as named:
-                                  three rising bars, and none at all where none was stated. */}
-                              <ConfidenceLadder level={data.identity.confidence} />
-                            </span>
-                          </KeyValue>
-                          <KeyValue label="Identity value">
-                            <Value value={data.identity.value} mono />
-                          </KeyValue>
-                          <KeyValue label="First seen">
-                            <Value value={formatTimestamp(data.first_seen_at)} />
-                          </KeyValue>
-                          <KeyValue label="Last seen">
-                            <Value value={formatTimestamp(data.last_seen_at)} />
-                          </KeyValue>
-                        </KeyValueList>
-                      </PlateBody>
-                    </Plate>
-                  </>
-                }
-                side={<ObservationPlate data={data} />}
-              />
+              <div className={styles.overview}>
+                <OverviewSummary data={data} resource={reconciliation} />
+                <Plate>
+                  <PlateHead title="Link" level={3} meta="kernel observation" asOf={observedTime(data)} />
+                  <PlateBody>
+                    <KeyValueList>
+                      <KeyValue label="Operstate"><Value value={data.link?.operstate} mono /></KeyValue>
+                      <KeyValue label="Admin up">
+                        <Value value={typeof data.link?.admin_up === 'boolean' ? data.link.admin_up ? 'up' : 'down' : null} mono />
+                      </KeyValue>
+                      <KeyValue label="Carrier">
+                        <Value value={typeof data.link?.carrier === 'boolean' ? data.link.carrier ? 'yes' : 'no' : null} mono />
+                      </KeyValue>
+                      <KeyValue label="MTU"><Value value={data.link?.mtu} mono /> · <InterfaceTabLink tab="intent">MTU controls</InterfaceTabLink></KeyValue>
+                      <KeyValue label="MAC"><Value value={data.link?.mac_address} mono /></KeyValue>
+                      <KeyValue label="Speed" hint={typeof data.link?.speed_mbps === 'number' ? 'Mbps' : undefined}>
+                        <Value value={data.link?.speed_mbps} mono />
+                      </KeyValue>
+                      <KeyValue label="Duplex"><Value value={data.link?.duplex} mono /></KeyValue>
+                      <KeyValue label="Link kind"><Value value={data.link?.link_kind} mono /></KeyValue>
+                      <KeyValue label="ifindex"><Value value={data.link?.ifindex} mono /></KeyValue>
+                      <KeyValue label="Master"><Value value={data.link?.master} mono /></KeyValue>
+                    </KeyValueList>
+                  </PlateBody>
+                  <PlateFoot source={data.observation ? `${data.observation.provider} · ${data.observation.method}` : 'Unknown'} />
+                </Plate>
+                <Plate>
+                  <PlateHead title="Counters" level={3} meta="cumulative" asOf={observedTime(data)} />
+                  <PlateBody><Counters data={data} /></PlateBody>
+                  <PlateFoot>
+                    {data.statistics ? <>Totals can reset. Start times are unknown. <InterfaceTabLink tab="traffic">Traffic</InterfaceTabLink></> : 'No counter source reported.'}
+                  </PlateFoot>
+                </Plate>
+                <Plate>
+                  <PlateHead title="Identity" level={3} />
+                  <PlateBody>
+                    <KeyValueList>
+                      <KeyValue label="Object id"><Value value={data.object_id} mono /></KeyValue>
+                      <KeyValue label="Kind"><Value value={data.interface_kind} mono /></KeyValue>
+                      <KeyValue label="Identity basis" hint={data.identity.confidence}>
+                        <span className={styles.confidenceRow}>
+                          <Value value={data.identity.basis} mono />
+                          <ConfidenceLadder level={data.identity.confidence} />
+                        </span>
+                      </KeyValue>
+                      <KeyValue label="Identity value"><Value value={data.identity.value} mono /></KeyValue>
+                      <KeyValue label="First seen"><Value value={formatTimestamp(data.first_seen_at)} /></KeyValue>
+                      <KeyValue label="Last seen"><Value value={formatTimestamp(data.last_seen_at)} /></KeyValue>
+                    </KeyValueList>
+                  </PlateBody>
+                </Plate>
+                <ObservationPlate data={data} />
+              </div>
             ),
+          },
+          {
+            id: 'configure',
+            label: 'Configure',
+            render: () => <ConfigureWorkspace controller={connectivity} iface={data} denied={denied}
+              refreshing={meta.refreshing} rejectProfile={rejectProfile} />,
+          },
+          {
+            id: 'radio',
+            label: data.interface_kind === 'wwan' ? 'Modem' : 'Wi-Fi',
+            hidden: data.interface_kind !== 'wwan' && data.interface_kind !== 'wireless',
+            render: () => observedHost ? <RadioWorkspace iface={data} radio={radio} />
+              : denied ? <p role="alert">Network access lost. Reload after access is restored.</p>
+              : <p role="status">Waiting for matching interface inventory. Re-read records if the interface changed.</p>,
           },
           {
             id: 'addressing',
@@ -248,7 +284,8 @@ export function InterfaceDetail(): JSX.Element {
           {
             id: 'connectivity',
             label: 'Connectivity',
-            render: () => <ConnectivityWorkspace controller={connectivity} iface={data} managementPath={managementPath} protection={protection} />,
+            render: () => <ConnectivityWorkspace controller={connectivity} iface={data} managementPath={managementPath}
+              protection={protection} workspaceDenied={denied} />,
           },
           {
             id: 'intent',
@@ -257,12 +294,18 @@ export function InterfaceDetail(): JSX.Element {
             render: () => (
               <ObjectColumns
                 main={
-                  <IntentPanel
-                    object={data}
-                    intent={optional(intent)}
-                    reconciliation={optional(reconciliation)}
-                    history={optional(intentHistory)}
-                  />
+                  <>
+                    <InterfaceControls key={objectId} iface={data} refreshing={meta.refreshing}
+                      inventoryCurrent={!!observedHost && interfaces.status === 'success' && !interfaces.refreshing &&
+                        interfaces.data.last_sweep?.freshness === 'current'}
+                      intent={intent} history={intentHistory} managementPath={managementPath} />
+                    <IntentPanel
+                      object={data}
+                      intent={optional(intent)}
+                      reconciliation={optional(reconciliation)}
+                      history={optional(intentHistory)}
+                    />
+                  </>
                 }
               />
             ),
@@ -330,7 +373,7 @@ export function InterfaceDetail(): JSX.Element {
                               </KeyValueList>
                             </PlateSection>
 
-                            <PlateSection title="Adoption">
+                            <PlateSection title="Ordinary adoption policy">
                               <KeyValueList>
                                 <KeyValue label="Eligible">
                                   {prov.adoption.eligible ? 'yes' : 'no'}
@@ -362,36 +405,19 @@ export function InterfaceDetail(): JSX.Element {
             label: 'Traffic',
             hidden: !data.statistics,
             render: () => (
-              <ObjectColumns
-                main={
-                  <Plate>
-                    <PlateHead
-                      title="Statistics"
-                      level={3}
-                      meta="cumulative since the interface appeared"
-                    />
-                    <PlateBody>
-                      {data.statistics ? (
-                        <KeyValueList columns="auto">
-                          <KeyValue label="Received"><Value value={formatBytes(data.statistics.rx_bytes)} mono /></KeyValue>
-                          <KeyValue label="Transmitted"><Value value={formatBytes(data.statistics.tx_bytes)} mono /></KeyValue>
-                          <KeyValue label="RX packets"><Value value={formatCount(data.statistics.rx_packets)} mono /></KeyValue>
-                          <KeyValue label="TX packets"><Value value={formatCount(data.statistics.tx_packets)} mono /></KeyValue>
-                          <KeyValue label="RX errors"><Value value={formatCount(data.statistics.rx_errors)} mono /></KeyValue>
-                          <KeyValue label="TX errors"><Value value={formatCount(data.statistics.tx_errors)} mono /></KeyValue>
-                          <KeyValue label="RX dropped"><Value value={formatCount(data.statistics.rx_dropped)} mono /></KeyValue>
-                          <KeyValue label="TX dropped"><Value value={formatCount(data.statistics.tx_dropped)} mono /></KeyValue>
-                        </KeyValueList>
-                      ) : null}
-                      <p className={styles.rawNote}>
-                        These are lifetime counters. LocalPlane keeps no history of them, so
-                        there is no rate here and no chart — a throughput line would have to be
-                        invented.
-                      </p>
-                    </PlateBody>
-                  </Plate>
-                }
-              />
+              <>
+                {host && <TrafficChart detail list={{ host_id: host, interfaces: [data] }}
+                  historyRead={history} view={chart} change={setChart} />}
+                <Plate>
+                  <PlateHead title="Counters" level={3} meta="Cumulative totals can reset. Start times are unknown."
+                    asOf={observedTime(data)} />
+                  <Counters data={data} />
+                  <PlateFoot>
+                    {!host && (interfaces.status === 'loading' ? 'Reading inventory…' : 'History unavailable for this selection.')}
+                    <Link to="/network?view=traffic">Compare interfaces ›</Link>
+                  </PlateFoot>
+                </Plate>
+              </>
             ),
           },
           {
@@ -442,7 +468,7 @@ export function InterfaceDetail(): JSX.Element {
         ];
 
         return (
-          <>
+          <div ref={workspace} className={styles.workspace}>
             <ScopeBar
               crumbs={[
                 { label: 'network', to: '/network' },
@@ -459,11 +485,8 @@ export function InterfaceDetail(): JSX.Element {
               mark={healthOf(data.health?.state)}
               observedAt={meta.fetchedAt}
               tone={data.reconciliation === 'drifted' ? 'attention' : undefined}
-              headline={
-                data.management.state === 'managed'
-                  ? 'LocalPlane retains an intended state for this interface and compares the host against it.'
-                  : 'Read and recorded. No intended state is retained for this interface, so reconciliation is not tracked.'
-              }
+              headline={data.management.state === 'managed' ? 'Managed · compare observed and intended settings.'
+                : 'No intended state is retained.'}
               path={[
                 { label: 'network', to: '/network' },
                 { prefix: data.interface_kind, label: data.name },
@@ -487,11 +510,114 @@ export function InterfaceDetail(): JSX.Element {
               }
               tabs={tabs}
             />
-          </>
+          </div>
         );
       }}
     </ResourceView>
   );
+}
+
+// The controller survives tab changes. Staleness affects one stored read; access
+// loss invalidates the selection until a read started after that refusal succeeds.
+function useProfileBoundary({ state, update }: ConnectivityController, denied: boolean) {
+  const { snapshot, readAt, reading, objectId, pending, result } = state;
+  const selection = useMemo(() => ({ objectId }), [objectId]);
+  const [refusal, setRefusal] = useState<{ selection: typeof selection; readAt: Date | null; reason: 'denied' | 'stale' }>();
+  const refusedRead = useRef<typeof selection | null>(null);
+  useLayoutEffect(() => {
+    const response = refusal?.selection === selection ? refusal : undefined;
+    if (refusal) setRefusal(undefined);
+    const refused = denied || response?.reason === 'denied' || refusedRead.current === selection;
+    // Observe includes a subsequent stored GET. Keep the refusal through that
+    // whole request, and through late DNS/TCP replies, but not passive routes.
+    const outstanding = reading || (pending !== null && pending !== 'route');
+    refusedRead.current = refused && outstanding ? selection : null;
+    if (refused && (snapshot || (result && 'kind' in result))) {
+      update({
+        snapshot: null, readAt: null, readError: reading ? null : 'Access lost. Re-read stored evidence after access is restored.',
+        result: null, actionError: null, dnsResults: [], destination: '', dnsName: '', tcpTarget: '', recordType: 'A',
+        policyRefused: false,
+      });
+    } else if (response?.reason === 'stale' && response.readAt === readAt && snapshot?.profile_editor) {
+      update({ snapshot: { ...snapshot, profile_editor: null,
+        profile_blocker: 'Profile evidence changed or expired. Drafts and plans were discarded.' } });
+    }
+  }, [denied, selection, reading, pending, result, snapshot, readAt, refusal, update]);
+
+  return (reason: 'stale' | 'denied') => {
+    setRefusal(previous => previous?.selection === selection && previous.reason === 'denied'
+      ? previous : { selection, reason, readAt });
+  };
+}
+
+function observedTime(data: NetworkInterface) {
+  return data.observation?.freshness === 'never_observed' ? null : formatTimestamp(data.observation?.observed_at);
+}
+
+function OverviewSummary({ data, resource }: { data: NetworkInterface; resource: Resource<ReconciliationResult> }) {
+  const managed = data.management.state === 'managed';
+  return <Plate tone={data.reconciliation === 'drifted' ? 'attention' : undefined}>
+    <PlateHead title={managed ? 'Observed ↔ Intended' : 'Observed'} level={3}
+      meta={managed ? 'controlled fields' : 'no retained intent'} asOf={observedTime(data)}>
+      <InterfaceTabLink tab="configure">Configure</InterfaceTabLink>
+    </PlateHead>
+    {managed && <ResourceView resource={resource} what="interface comparison">
+      {result => {
+        const comparison = result.reconciliation;
+        if (!comparison || result.object_id !== data.object_id || result.management.state !== 'managed'
+          || !result.intent || !data.intent || result.intent.intent_id !== data.intent.intent_id || result.intent.version !== data.intent.version
+          || comparison.state !== data.reconciliation || comparison.observation?.observation_id !== data.observation?.observation_id
+          || comparison.observation?.sweep_id !== data.observation?.sweep_id) {
+          return <PlateBody>Comparison unavailable for this observation and intent. Refresh stored records.</PlateBody>;
+        }
+        return <>
+          {comparison.fields.length ? <Comparator source={`v${result.intent.version}`} rows={comparison.fields.map(row => {
+            const comparable = data.observation?.freshness === 'current' && data.observed_in_latest_sweep === true
+              && !!comparison.observation && row.observed !== null && row.observed !== undefined;
+            return {
+              field: row.field,
+              observed: <Value value={formatTypedValue(row.observed)} mono />,
+              intended: formatTypedValue(row.intended),
+              relation: !comparable ? 'na' : row.comparison === 'matches' ? 'eq' : row.comparison === 'differs' ? 'ne' : 'na',
+              drift: comparable && row.comparison === 'differs',
+            };
+          })} /> : <PlateBody>No controlled fields reported.</PlateBody>}
+          <PlateFoot source={comparison.reason} label="comparison">
+            {formatTimestamp(comparison.as_of)} · <InterfaceTabLink tab="intent">Intent and drift</InterfaceTabLink>
+          </PlateFoot>
+        </>;
+      }}
+    </ResourceView>}
+    <PlateBody tight>
+      <KeyValueList>
+        <KeyValue label="Addresses">
+          <Value mono value={data.addresses?.map(a => `${a.address}/${a.prefix_length}`).join(', ')
+            || (data.addresses ? 'None reported' : null)} />
+        </KeyValue>
+        <KeyValue label="Configured by">
+          <Value mono value={data.ownership.configured_by?.owner.provider} />
+        </KeyValue>
+      </KeyValueList>
+    </PlateBody>
+  </Plate>;
+}
+
+function Counters({ data: { statistics: stats } }: { data: NetworkInterface }) {
+  if (!stats) return <p className={styles.rawNote}>Counters unavailable for this observation.</p>;
+  const rows = [
+    { name: 'Bytes', rx: stats.rx_bytes, tx: stats.tx_bytes, format: formatBytes },
+    { name: 'Packets', rx: stats.rx_packets, tx: stats.tx_packets, format: formatCount },
+    { name: 'Errors', rx: stats.rx_errors, tx: stats.tx_errors, format: formatCount },
+    { name: 'Dropped', rx: stats.rx_dropped, tx: stats.tx_dropped, format: formatCount },
+  ];
+  return <DataTable caption="Interface counters" rows={rows} rowKey={row => row.name} columns={[
+    { key: 'name', header: 'Total', render: row => row.name },
+    ...(['rx', 'tx'] as const).map(key => ({
+      key, header: key.toUpperCase(), align: 'right' as const,
+      render: (row: typeof rows[number]) => row[key] !== null && row[key] !== undefined && !exact(row[key])
+        ? 'Not exact' : <Value value={row.format(row[key])} mono reason={`${key.toUpperCase()} ${row.name} unknown`} />,
+    })),
+  ]} />;
 }
 
 function LifetimeValue({
@@ -512,10 +638,10 @@ function LifetimeValue({
 }
 
 /** Observation is context for whatever tab is open, so it is rendered beside more than one. */
-function ObservationPlate({ data }: { data: import('@/api/types').NetworkInterface }): JSX.Element {
+function ObservationPlate({ data }: { data: NetworkInterface }): JSX.Element {
   return (
     <Plate>
-      <PlateHead title="Observation" level={3} meta="who read this, and how well" />
+      <PlateHead title="Observation" level={3} meta="source and fidelity" />
       <PlateBody>
         {data.observation ? (
           <>

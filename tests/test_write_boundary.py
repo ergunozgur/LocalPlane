@@ -327,6 +327,7 @@ def test_every_way_to_change_a_host_is_named_at_every_layer():
         "docker.container_lifecycle", "systemd.service_lifecycle"} <= METHODS
     assert MUTATING_CAPABILITIES == {
         "network.interface.set_mtu", "network.interface.mtu_guard",
+        "network.profile.ipv4_static",
         "docker.container.lifecycle", "systemd.service.lifecycle"}
     # Exactly one systemd method can change a host, and it is that one.
     assert {
@@ -1677,7 +1678,7 @@ def test_upgrading_a_0006_store_keeps_its_data_its_checksums_and_its_schema(tmp_
     try:
         after = {r["version"]: r["checksum"]
                  for r in upgraded.query("SELECT * FROM schema_migrations")}
-        assert sorted(after) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+        assert sorted(after) == list(range(1, 22))
         assert {v: before[v] for v in before} == {v: after[v] for v in before}
 
         # Old rows survive unchanged, and the previews still say what they said.

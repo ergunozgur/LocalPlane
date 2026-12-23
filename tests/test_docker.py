@@ -19,15 +19,19 @@ is a state this file can actually produce.
 
 from __future__ import annotations
 
+import http.client
+import io
 import json
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator
+from unittest.mock import Mock
 
 import pytest
 
 from localplane.agent.providers.docker import (
+    MAX_CONTAINERS,
     PROBE_CONTAINER_ID,
     DockerFailure,
     DockerProvider,
@@ -207,6 +211,185 @@ def daemon(tmp_path: Path) -> Iterator[Any]:
 
 
 # ==================================================================== normalisation
+
+
+def _inventory(monkeypatch, listed, replies):
+    """Script the HTTP responses without opening a socket. Unexpected reads fail the test."""
+    provider = DockerProvider(Path(__file__))
+    inspected = []
+
+    def request(verb, path, query, limit, timeout_s):
+        assert verb == "GET"
+        if path == "/version":
+            return 200, b"{}", False
+        if path == "/containers/json":
+            assert query == {"all": "1"}
+            return listed if isinstance(listed, tuple) else (200, _json(listed), False)
+        container_id = path.split("/")[2]
+        assert path == f"/containers/{container_id}/json"
+        inspected.append(container_id)
+        reply = replies[container_id]
+        return reply if isinstance(reply, tuple) else (200, _json(reply), False)
+
+    monkeypatch.setattr(provider, "_request", request)
+    return provider.observe_containers(), inspected
+
+
+def test_inventory_accounts_for_every_list_row_without_repeating_reads(monkeypatch):
+    bad = [None, [], {}, {"Id": 1}, {"Id": ""}, {"Id": "bad-row"}, {"Id": _ID + "\n"}]
+    listed = bad + [{"Id": _ID}, {"Id": _ID}, {"Id": _OTHER}]
+    batch, reads = _inventory(monkeypatch, listed, {_ID: {"Id": _ID}, _OTHER: {"Id": _OTHER}})
+    assert batch.status == "partial" and batch.issues
+    assert batch.detail["listed"] == len(listed)
+    assert batch.detail["inspected"] == 2
+    assert reads == [c.container_id for c in batch.containers] == [_ID, _OTHER]
+    assert "bad-row" not in json.dumps(batch.as_dict())
+
+
+@pytest.mark.parametrize("reply", [
+    None, [], {}, {"Id": 123}, {"Id": "bad-row"}, {"Id": _ID[:12]},
+    {"Id": _OTHER, "Name": "/" + _ID}, {"Id": _ID + "\n"}, {"Id": _ID[:-1] + "a"},
+    (404, b'{"message":"bad-row"}', False), (200, b"not-json", False),
+    (200, _json({"Id": _ID}), True),
+])
+def test_inventory_rejects_unproven_inspect_identity(monkeypatch, reply):
+    batch, reads = _inventory(monkeypatch, [{"Id": _ID}], {_ID: reply})
+    assert reads == [_ID]
+    assert batch.status == "partial" and batch.issues and not batch.containers
+    assert "bad-row" not in json.dumps(batch.as_dict())
+    assert _OTHER not in json.dumps(batch.as_dict())
+
+
+@pytest.mark.parametrize("returned", [_ID[:12], _ID])
+def test_inventory_short_request_accepts_exact_or_full_identity(monkeypatch, returned):
+    short = _ID[:12]
+    batch, reads = _inventory(monkeypatch, [{"Id": short}], {short: {"Id": returned}})
+    assert batch.status == "ok" and not batch.issues
+    assert reads == [short]
+    assert [c.container_id for c in batch.containers] == [returned]
+
+
+def test_inventory_does_not_count_an_alias_as_another_container(monkeypatch):
+    short = _ID[:12]
+    batch, reads = _inventory(monkeypatch, [{"Id": short}, {"Id": _ID}], {_ID: {"Id": _ID}})
+    assert batch.status == "partial" and batch.issues
+    assert reads == [c.container_id for c in batch.containers] == [_ID]
+
+
+def test_inventory_rejects_ambiguous_json_and_malformed_inspects_per_row(monkeypatch):
+    duplicate = f'{{"Id":"bad-row","Id":"{_ID}"}}'
+    third = "e" * 64
+    listed = f'[{duplicate},{{"Id":"{_ID}"}},{{"Id":"{_OTHER}"}},{{"Id":"{third}"}}]'
+    batch, reads = _inventory(monkeypatch, (200, listed.encode(), False), {
+        _ID: (200, duplicate.encode(), False),
+        _OTHER: {"Id": _OTHER, "NetworkSettings": {"Networks": {"web": {"Aliases": 1}}}},
+        third: {"Id": third},
+    })
+    assert reads == [_ID, _OTHER, third]
+    assert batch.status == "partial" and len(batch.issues) == 3
+    assert [c.container_id for c in batch.containers] == [third]
+    assert "bad-row" not in json.dumps(batch.as_dict())
+
+
+def test_inventory_short_http_body_is_not_a_complete_empty_list(monkeypatch):
+    def response(length, body):
+        socket = Mock()
+        socket.makefile.return_value = io.BytesIO(
+            f"HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n".encode() + body
+        )
+        reply = http.client.HTTPResponse(socket)
+        reply.begin()
+        return reply
+
+    connection = Mock()
+    connection.getresponse.side_effect = [response(2, b"{}"), response(10, b"[]")]
+    monkeypatch.setattr(
+        "localplane.agent.providers.docker._UnixHTTPConnection", Mock(return_value=connection)
+    )
+    batch = DockerProvider(Path(__file__)).observe_containers()
+    assert batch.status == "failed" and not batch.containers
+
+
+def test_inventory_keeps_the_inspect_budget_and_bounded_issues(monkeypatch):
+    ids = [f"{i:064x}" for i in range(MAX_CONTAINERS + 1)]
+    listed = [{"Id": i} for i in ids]
+    batch, reads = _inventory(monkeypatch, listed, {i: {"Id": i} for i in ids})
+    assert reads == ids[:MAX_CONTAINERS]
+    assert batch.status == "partial" and batch.issues[0]["code"] == "container_limit_reached"
+    assert batch.issues[0]["detail"]["omitted"] == 1
+    batch, reads = _inventory(monkeypatch, [None] * 1000, {})
+    assert batch.status == "partial" and not reads and not batch.containers
+    assert 0 < len(batch.issues) <= 2
+
+
+@pytest.mark.parametrize("listed, status", [
+    ([], "ok"), ([{}], "partial"), ({}, "failed"),
+    ((200, b"[]", True), "failed"), ((500, b'{"message":"bad-row"}', False), "failed"),
+])
+def test_inventory_distinguishes_empty_incomplete_and_failed(monkeypatch, listed, status):
+    batch, reads = _inventory(monkeypatch, listed, {})
+    assert batch.status == status and not batch.containers and not reads
+    assert bool(batch.issues) == (status == "partial")
+    assert "bad-row" not in json.dumps(batch.as_dict())
+
+
+@pytest.mark.parametrize("defect", [
+    "missing", "duplicate", "malformed", "count", "inspect", "conflict", "short_id", "alias",
+    "typed_conflict", "boolean_count",
+])
+def test_inventory_gaps_survive_ingestion(database, monkeypatch, defect):
+    batch, _ = _inventory(monkeypatch, [{"Id": _ID}, {"Id": _OTHER}], {
+        _ID: docker_container(_ID, "web"),
+        _OTHER: {"Id": _ID if defect == "inspect" else _OTHER},
+    })
+    wire = batch.as_dict()
+    rows = wire["containers"]
+    if defect == "missing":
+        del rows[1]["facts"]["container_id"]
+    elif defect == "duplicate":
+        rows[1] = dict(rows[0])
+    elif defect == "malformed":
+        rows[1] = {"facts": {"container_id": "bad-row"}}
+    elif defect == "count":
+        rows.pop()
+    elif defect == "conflict":
+        rows.append({**rows[1], "facts": {**rows[1]["facts"], "name": "other"}})
+    elif defect == "typed_conflict":
+        rows[1]["facts"]["running"] = True
+        rows.append({**rows[1], "facts": {**rows[1]["facts"], "running": 1}})
+    elif defect == "boolean_count":
+        rows.pop()
+        wire["detail"].update(listed=True, inspected=True)
+    elif defect == "short_id":
+        rows[1]["facts"]["short_id"] = _ID[:12]
+    elif defect == "alias":
+        rows[1]["facts"].update(container_id=_ID[:12], short_id=_ID[:12])
+
+    ingestor = Ingestor(database)
+    with database.transaction():
+        host_id = ingestor.hosts.upsert(
+            {"host_id": "fixture", "identity_basis": "machine_id", "identity_confidence": "high"},
+            batch.started_at,
+        )
+    result = ingestor.ingest_container_sweep({"host_id": host_id, "containers": wire})
+    stored = ingestor.sweeps.latest(host_id)
+    assert stored.sweep_id == result.sweep_id
+    assert stored.status == result.status == "partial"
+    assert stored.issues == result.issues and stored.issues
+    assert "bad-row" not in json.dumps(stored.issues)
+    assert stored.object_count == result.object_count == result.observation_count == 1
+    assert ingestor.sweeps.facts_by_object(result.sweep_id) == {
+        identify_container(host_id, _ID).object_id: rows[0]["facts"]
+    }
+    if defect == "inspect":
+        assert stored.issues == wire["issues"]
+        empty, _ = _inventory(monkeypatch, [], {})
+        result = ingestor.ingest_container_sweep(
+            {"host_id": host_id, "containers": empty.as_dict()}
+        )
+        stored = ingestor.sweeps.latest(host_id)
+        assert stored.status == result.status == "ok"
+        assert stored.object_count == 0 and not stored.issues
 
 
 def test_a_container_becomes_the_facts_localplane_records(daemon):
@@ -858,6 +1041,101 @@ def api(tmp_path: Path, fake_root: Path, sysfs_net: Path, daemon) -> Iterator[An
     server.server_close()
 
 
+def test_workload_inventory_state_refuses_before_agent_and_distinguishes_stale_selection(api, monkeypatch):
+    client, daemon = api
+    calls = []
+    monkeypatch.setattr(client.app.state.context.client, "workload_evidence",
+                        lambda *args: calls.append(args))
+    for state in ("exited", "paused", "created", "restarting"):
+        daemon.containers[_ID] = docker_container(
+            _ID, "web", state=state, running=state in ("paused", "restarting"),
+            mounts=[{"Type": "bind", "Source": "/private", "Destination": "/data", "RW": True}],
+        )
+        client.post("/api/v1/docker/containers/observations/refresh")
+        entry = client.get("/api/v1/docker/containers").json()["containers"][0]
+        path = f"/api/v1/docker/containers/{entry['object_id']}/evidence"
+        observation_id = entry["observation"]["observation_id"]
+        for selection in ({"section": "pressure"}, {"section": "capacity", "mount_index": 0}):
+            response = client.post(path, json={"observation_id": observation_id, **selection})
+            assert response.status_code == 409 and response.headers["cache-control"] == "no-store"
+            assert response.json()["error"]["code"] == "workload_not_running"
+            assert "private" not in response.text
+        stale = client.post(path, json={"observation_id": "obs_" + "0"*32, "section": "pressure"})
+        assert stale.status_code == 409 and stale.json()["error"]["code"] == "selection_changed"
+        assert stale.headers["cache-control"] == "no-store"
+    assert not calls
+
+
+def test_workload_evidence_selection_privacy_and_origin(api, monkeypatch):
+    from localplane.backend.auth import SESSION_COOKIE
+    from localplane.protocol.workload import selection_digest
+
+    client, daemon = api
+    daemon.containers[_ID] = docker_container(_ID, "web", mounts=[
+        {"Type": "bind", "Source": "/private-source", "Destination": "/data", "RW": True},
+    ])
+    client.post("/api/v1/docker/containers/observations/refresh")
+    entry = client.get("/api/v1/docker/containers").json()["containers"][0]
+    path = f"/api/v1/docker/containers/{entry['object_id']}/evidence"
+    body = {"section": "capacity", "mount_index": 0,
+            "observation_id": entry["observation"]["observation_id"]}
+    context = client.app.state.context
+    record = context.ingestor.objects.get(entry["object_id"])
+    calls = []
+
+    def observe(host_id, cid, selection, index):
+        calls.append((host_id, cid, selection, index))
+        now = datetime.now(timezone.utc).isoformat()
+        return dict(host_id=host_id, container_id=cid, selection=selection, mount_index=index,
+                    evidence=dict(status="unavailable", reason="busy", observation_id="a"*32,
+                                  identity=None, pressure=None, capacity=None,
+                                  read_started_at=now, read_finished_at=now))
+
+    monkeypatch.setattr(context.client, "workload_evidence", observe)
+    for data in (body | {"path": "hidden-input"}, body | {"mount_index": True},
+                 body | {"mount_index": 1}, body | {"section": "pressure"}):
+        response = client.post(path, json=data)
+        assert response.status_code == 422 and response.headers["cache-control"] == "no-store"
+        assert "hidden-input" not in response.text
+    for text, extra in [
+        ('{"section":"hidden-input",' + json.dumps(body)[1:], {}),
+        (json.dumps(body), {"transfer-encoding": "chunked"}),
+        (json.dumps(body), {"content-length": "1"}),
+        ("hidden-input" * 100, {}),
+        ("hidden-input", {}),
+        *[(f'{{"hidden-input":{token}}}', {}) for token in ("NaN", "Infinity", "-Infinity", "1e999")],
+    ]:
+        response = client.post(path, content=text, headers={"content-type": "application/json", **extra})
+        assert response.status_code == 422 and "hidden-input" not in response.text
+        assert response.headers["cache-control"] == "no-store"
+    request = client.build_request("POST", path, json=body)
+    del request.headers["content-length"]
+    assert client.send(request).status_code == 422
+    response = client.post(path + "/?path=hidden-input", json=body, follow_redirects=False)
+    assert response.status_code == 422 and "hidden-input" not in response.text
+    assert "location" not in response.headers
+    assert client.post(path + "?path=hidden-input", json=body).status_code == 422
+    assert client.post(path, json=body | {"observation_id": "obs_" + "0"*32}).status_code == 409
+    del client.headers["authorization"]
+    response = client.post(path, json=body)
+    assert response.status_code == 401 and response.headers["cache-control"] == "no-store"
+    client.cookies.set(SESSION_COOKIE, client.app.state.authentication.sessions.create()[0])
+    for headers in ({}, {"origin": "http://other.invalid"}):
+        response = client.post(path, json=body, headers=headers)
+        assert response.status_code == 403 and response.headers["cache-control"] == "no-store"
+    assert not calls
+    response = client.post(path, json=body, headers={"origin": "http://testserver"})
+    assert response.status_code == 200 and response.json()["reason"] == "busy"
+    assert response.headers["cache-control"] == "no-store" and "private-source" not in response.text
+    assert calls == [(record.host_id, _ID, selection_digest(record.observation.facts, 0), 0)]
+    assert context.ingestor.objects.get(entry["object_id"]) == record
+    monkeypatch.setattr(context.client, "workload_evidence",
+                        lambda *args: observe(*args) | {"host_id": "hidden-input"})
+    response = client.post(path, json=body, headers={"origin": "http://testserver"})
+    assert response.status_code == 503 and "hidden-input" not in response.text
+    assert response.headers["cache-control"] == "no-store"
+
+
 def test_the_container_collection_and_detail_answer_what_docker_ps_and_inspect_would(api):
     client, _ = api
     listed = client.get("/api/v1/docker/containers").json()
@@ -1103,7 +1381,7 @@ def test_upgrading_a_0007_store_keeps_its_data_its_checksums_and_its_schema(tmp_
     try:
         after = {r["version"]: r["checksum"]
                  for r in upgraded.query("SELECT * FROM schema_migrations")}
-        assert sorted(after) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+        assert sorted(after) == list(range(1, 22))
         assert {v: before[v] for v in before} == {v: after[v] for v in before}
 
         # Every pre-Docker row is a field change and says so, and none of them acquired an
@@ -1157,7 +1435,7 @@ def test_upgrading_a_0007_store_keeps_its_data_its_checksums_and_its_schema(tmp_
 def test_only_migrations_that_declared_it_suspend_foreign_keys():
     """The escape is a declaration inside the checksummed file, and it is greppable.
 
-    Five migrations declare it and all are named: 0008 rebuilt `objects`; 0010 rebuilt
+    The migrations are named: 0008 rebuilt `objects`; 0010 rebuilt
     four referenced tables; 0012 rebuilds the referenced Run/preview pair to add the
     closed systemd planning vocabulary; 0013 rebuilds `run_previews` again to add the
     backend self-impact derivation; and 0014 rebuilds it once more together with
@@ -1173,7 +1451,8 @@ def test_only_migrations_that_declared_it_suspend_foreign_keys():
     declared = {m.name for m in load_migrations(MIGRATIONS_DIR) if m.suspends_foreign_keys}
     assert declared == {
         "docker", "connection_guard", "systemd_lifecycle", "self_impact",
-        "self_impact_override", "systemd_lifecycle_changes", "authentication",
+        "self_impact_override", "systemd_lifecycle_changes", "authentication", "profile_transaction",
+        "operator_choice",
     }
     # And it cannot be changed without the checksum noticing, because it travels in the file.
     for name in (
@@ -1184,6 +1463,8 @@ def test_only_migrations_that_declared_it_suspend_foreign_keys():
         "0014_self_impact_override.sql",
         "0015_systemd_lifecycle_changes.sql",
         "0016_authentication.sql",
+        "0017_profile_transaction.sql",
+        "0018_operator_choice.sql",
     ):
         assert FOREIGN_KEYS_OFF_DIRECTIVE in (MIGRATIONS_DIR / name).read_text()
 

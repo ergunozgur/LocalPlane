@@ -1,0 +1,741 @@
+{
+  "run_id": "run_fixture_restart",
+  "host_id": "host_fixture",
+  "object_id": "obj_fixture_alpha",
+  "object_name": "alpha.service",
+  "operation": "systemd.service.restart",
+  "state": "succeeded",
+  "created_at": "2026-08-27T00:00:02Z",
+  "cancelled_at": null,
+  "finished_at": "2026-08-27T00:00:18Z",
+  "host_mutated": true,
+  "host_effect": "written",
+  "change_created": true,
+  "change_id": "chg_fixture_restart",
+  "confirmation": {
+    "confirmation_id": "cnf_fixture_restart",
+    "preview_id": "prv_fixture_restart",
+    "preview_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "required_method": "typed",
+    "method": "typed",
+    "typed_statement": "alpha.service",
+    "policy": "required for medium and high risk, for anything that can remove the management path, and for anything that cannot be undone",
+    "source": "authenticated_request",
+    "satisfied_at": "2026-08-27T00:00:03Z",
+    "consumed": true,
+    "consumed_at": "2026-08-27T00:00:06Z",
+    "consumed_by_attempt_id": "att_fixture_confirmation"
+  },
+  "checkpoint": null,
+  "guard": null,
+  "change": {
+    "change_id": "chg_fixture_restart",
+    "run_id": "run_fixture_restart",
+    "preview_id": "prv_fixture_restart",
+    "checkpoint_id": null,
+    "host_id": "host_fixture",
+    "object_id": "obj_fixture_alpha",
+    "object_name": "alpha.service",
+    "operation": "systemd.service.restart",
+    "change_kind": "action",
+    "field": null,
+    "before_value": null,
+    "desired_value": null,
+    "action": "restart",
+    "observed_state": "active",
+    "expected_state": "active_with_new_invocation_id",
+    "created_at": "2026-08-27T00:00:09Z",
+    "host_effect": "written",
+    "host_mutated": true,
+    "mutation": {
+      "outcome": "written",
+      "reason": "job_completed",
+      "provider": "systemd",
+      "method": null,
+      "attempt_id": "apl_fixture_restart",
+      "dispatch_began_at": "2026-08-27T00:00:11Z",
+      "settled_at": "2026-08-27T00:00:14Z",
+      "detail": {
+        "unit_id": "alpha.service",
+        "action": "restart",
+        "job_id": 17,
+        "job_result": "done",
+        "invocation_id_at_dispatch": "01010101010101010101010101010101",
+        "manager_detail": {
+          "manager_scope": "system",
+          "transport": "system_bus_dbus",
+          "dispatch_interface": "org.freedesktop.systemd1.Unit",
+          "dispatch_member": "Restart",
+          "mode": "fail",
+          "loaded_unit_lookup": "Manager.GetUnit",
+          "transport_handle_persisted": false,
+          "authorization_preflight": "not_preflighted",
+          "observed_at": "2026-08-27T00:00:13+00:00",
+          "invocation_id_at_dispatch": "01010101010101010101010101010101",
+          "active_state_at_dispatch": "active"
+        },
+        "agent_instance_id": "agent_fixture",
+        "handler_reply_validated": true
+      }
+    },
+    "verification": {
+      "outcome": "verified",
+      "observation_id": "obs_fixture_after",
+      "observed_value": null,
+      "expected_value": null,
+      "observed_state": "active",
+      "expected_state": "active_with_new_invocation_id",
+      "reason": null
+    },
+    "rollback": {
+      "required": false,
+      "attempt_id": null,
+      "dispatch_began_at": null,
+      "outcome": null,
+      "reason": null,
+      "restores_value": null,
+      "verification": {
+        "outcome": "not_attempted",
+        "observation_id": null,
+        "observed_value": null,
+        "expected_value": null,
+        "observed_state": null,
+        "expected_state": null,
+        "reason": null
+      },
+      "detail": {}
+    },
+    "recovery": {
+      "required": false,
+      "revision": 0,
+      "confirmation_requirement": {
+        "method": "typed",
+        "object_name": "alpha.service",
+        "policy": "required for medium and high risk, for anything that can remove the management path, and for anything that cannot be undone"
+      },
+      "state": "not_required",
+      "reason": null,
+      "known": {
+        "before_value": null,
+        "desired_value": null,
+        "mutation_outcome": "written",
+        "rollback_outcome": null,
+        "last_read_value": null,
+        "last_read_observation_id": "obs_fixture_after"
+      },
+      "unknown": [],
+      "object_write_locked": false,
+      "released_at": null,
+      "released_by": null,
+      "released_by_attempt_id": null,
+      "last_observed": {},
+      "attempts": [],
+      "authority": null,
+      "available_actions": []
+    },
+    "result": "succeeded",
+    "finished_at": "2026-08-27T00:00:19Z",
+    "events": [
+      {
+        "sequence": 1,
+        "event": "run_planned",
+        "state_from": null,
+        "state_to": "preview",
+        "occurred_at": "2026-08-27T00:00:02Z",
+        "change_id": null,
+        "detail": {
+          "preview_id": "prv_fixture_restart",
+          "preview_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "change_kind": "action",
+          "action": "restart",
+          "observed_state": "active",
+          "expected_state": "active_with_new_invocation_id",
+          "change_created": false,
+          "host_effect": "none"
+        }
+      },
+      {
+        "sequence": 2,
+        "event": "confirmation_satisfied",
+        "state_from": null,
+        "state_to": null,
+        "occurred_at": "2026-08-27T00:00:04Z",
+        "change_id": null,
+        "detail": {
+          "confirmation_id": "cnf_fixture_restart",
+          "preview_id": "prv_fixture_restart",
+          "method": "typed",
+          "typed_statement": "alpha.service",
+          "source": "authenticated_request"
+        }
+      },
+      {
+        "sequence": 3,
+        "event": "confirmation_required",
+        "state_from": "preview",
+        "state_to": "awaiting_confirmation",
+        "occurred_at": "2026-08-27T00:00:05Z",
+        "change_id": null,
+        "detail": {
+          "preview_id": "prv_fixture_restart"
+        }
+      },
+      {
+        "sequence": 4,
+        "event": "confirmation_consumed",
+        "state_from": null,
+        "state_to": null,
+        "occurred_at": "2026-08-27T00:00:07Z",
+        "change_id": null,
+        "detail": {
+          "confirmation_id": "cnf_fixture_restart",
+          "purpose": "apply",
+          "attempt_id": "att_fixture_confirmation"
+        }
+      },
+      {
+        "sequence": 5,
+        "event": "target_correlated",
+        "state_from": null,
+        "state_to": null,
+        "occurred_at": "2026-08-27T00:00:08Z",
+        "change_id": null,
+        "detail": {
+          "action": "restart",
+          "expected_state": "active_with_new_invocation_id",
+          "recovery_armed": false,
+          "recovery_mode": "none",
+          "change_created": false,
+          "host_effect": "none"
+        }
+      },
+      {
+        "sequence": 6,
+        "event": "write_boundary_crossed",
+        "state_from": "awaiting_confirmation",
+        "state_to": "applying",
+        "occurred_at": "2026-08-27T00:00:10Z",
+        "change_id": "chg_fixture_restart",
+        "detail": {
+          "change_id": "chg_fixture_restart",
+          "checkpoint_id": null,
+          "recovery_armed": false,
+          "apply_attempt_id": "apl_fixture_restart",
+          "host_effect": "none"
+        }
+      },
+      {
+        "sequence": 7,
+        "event": "mutation_dispatched",
+        "state_from": null,
+        "state_to": null,
+        "occurred_at": "2026-08-27T00:00:12Z",
+        "change_id": "chg_fixture_restart",
+        "detail": {
+          "attempt_id": "apl_fixture_restart",
+          "kind": "action",
+          "action": "restart",
+          "expected_current": null,
+          "desired": null
+        }
+      },
+      {
+        "sequence": 8,
+        "event": "mutation_result",
+        "state_from": null,
+        "state_to": null,
+        "occurred_at": "2026-08-27T00:00:15Z",
+        "change_id": "chg_fixture_restart",
+        "detail": {
+          "outcome": "written",
+          "reason": "job_completed",
+          "provider": "systemd",
+          "host_effect": "written",
+          "unit_id": "alpha.service",
+          "action": "restart",
+          "job_id": 17,
+          "job_result": "done",
+          "invocation_id_at_dispatch": "01010101010101010101010101010101",
+          "manager_detail": {
+            "manager_scope": "system",
+            "transport": "system_bus_dbus",
+            "dispatch_interface": "org.freedesktop.systemd1.Unit",
+            "dispatch_member": "Restart",
+            "mode": "fail",
+            "loaded_unit_lookup": "Manager.GetUnit",
+            "transport_handle_persisted": false,
+            "authorization_preflight": "not_preflighted",
+            "observed_at": "2026-08-27T00:00:13+00:00",
+            "invocation_id_at_dispatch": "01010101010101010101010101010101",
+            "active_state_at_dispatch": "active"
+          },
+          "agent_instance_id": "agent_fixture",
+          "handler_reply_validated": true
+        }
+      },
+      {
+        "sequence": 9,
+        "event": "verification_started",
+        "state_from": "applying",
+        "state_to": "verifying",
+        "occurred_at": "2026-08-27T00:00:16Z",
+        "change_id": "chg_fixture_restart",
+        "detail": {
+          "expect": "active_with_new_invocation_id",
+          "field": null,
+          "kind": "action"
+        }
+      },
+      {
+        "sequence": 10,
+        "event": "verification_result",
+        "state_from": null,
+        "state_to": null,
+        "occurred_at": "2026-08-27T00:00:17Z",
+        "change_id": "chg_fixture_restart",
+        "detail": {
+          "outcome": "verified",
+          "reason": null,
+          "observation_id": "obs_fixture_after",
+          "observed": "active",
+          "expected": "active_with_new_invocation_id"
+        }
+      },
+      {
+        "sequence": 11,
+        "event": "run_finished",
+        "state_from": "verifying",
+        "state_to": "succeeded",
+        "occurred_at": "2026-08-27T00:00:20Z",
+        "change_id": "chg_fixture_restart",
+        "detail": {
+          "result": "succeeded",
+          "host_effect": "written",
+          "recovery_reason": null
+        }
+      }
+    ]
+  },
+  "events": [
+    {
+      "sequence": 1,
+      "event": "run_planned",
+      "state_from": null,
+      "state_to": "preview",
+      "occurred_at": "2026-08-27T00:00:02Z",
+      "change_id": null,
+      "detail": {
+        "preview_id": "prv_fixture_restart",
+        "preview_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "change_kind": "action",
+        "action": "restart",
+        "observed_state": "active",
+        "expected_state": "active_with_new_invocation_id",
+        "change_created": false,
+        "host_effect": "none"
+      }
+    },
+    {
+      "sequence": 2,
+      "event": "confirmation_satisfied",
+      "state_from": null,
+      "state_to": null,
+      "occurred_at": "2026-08-27T00:00:04Z",
+      "change_id": null,
+      "detail": {
+        "confirmation_id": "cnf_fixture_restart",
+        "preview_id": "prv_fixture_restart",
+        "method": "typed",
+        "typed_statement": "alpha.service",
+        "source": "authenticated_request"
+      }
+    },
+    {
+      "sequence": 3,
+      "event": "confirmation_required",
+      "state_from": "preview",
+      "state_to": "awaiting_confirmation",
+      "occurred_at": "2026-08-27T00:00:05Z",
+      "change_id": null,
+      "detail": {
+        "preview_id": "prv_fixture_restart"
+      }
+    },
+    {
+      "sequence": 4,
+      "event": "confirmation_consumed",
+      "state_from": null,
+      "state_to": null,
+      "occurred_at": "2026-08-27T00:00:07Z",
+      "change_id": null,
+      "detail": {
+        "confirmation_id": "cnf_fixture_restart",
+        "purpose": "apply",
+        "attempt_id": "att_fixture_confirmation"
+      }
+    },
+    {
+      "sequence": 5,
+      "event": "target_correlated",
+      "state_from": null,
+      "state_to": null,
+      "occurred_at": "2026-08-27T00:00:08Z",
+      "change_id": null,
+      "detail": {
+        "action": "restart",
+        "expected_state": "active_with_new_invocation_id",
+        "recovery_armed": false,
+        "recovery_mode": "none",
+        "change_created": false,
+        "host_effect": "none"
+      }
+    },
+    {
+      "sequence": 6,
+      "event": "write_boundary_crossed",
+      "state_from": "awaiting_confirmation",
+      "state_to": "applying",
+      "occurred_at": "2026-08-27T00:00:10Z",
+      "change_id": "chg_fixture_restart",
+      "detail": {
+        "change_id": "chg_fixture_restart",
+        "checkpoint_id": null,
+        "recovery_armed": false,
+        "apply_attempt_id": "apl_fixture_restart",
+        "host_effect": "none"
+      }
+    },
+    {
+      "sequence": 7,
+      "event": "mutation_dispatched",
+      "state_from": null,
+      "state_to": null,
+      "occurred_at": "2026-08-27T00:00:12Z",
+      "change_id": "chg_fixture_restart",
+      "detail": {
+        "attempt_id": "apl_fixture_restart",
+        "kind": "action",
+        "action": "restart",
+        "expected_current": null,
+        "desired": null
+      }
+    },
+    {
+      "sequence": 8,
+      "event": "mutation_result",
+      "state_from": null,
+      "state_to": null,
+      "occurred_at": "2026-08-27T00:00:15Z",
+      "change_id": "chg_fixture_restart",
+      "detail": {
+        "outcome": "written",
+        "reason": "job_completed",
+        "provider": "systemd",
+        "host_effect": "written",
+        "unit_id": "alpha.service",
+        "action": "restart",
+        "job_id": 17,
+        "job_result": "done",
+        "invocation_id_at_dispatch": "01010101010101010101010101010101",
+        "manager_detail": {
+          "manager_scope": "system",
+          "transport": "system_bus_dbus",
+          "dispatch_interface": "org.freedesktop.systemd1.Unit",
+          "dispatch_member": "Restart",
+          "mode": "fail",
+          "loaded_unit_lookup": "Manager.GetUnit",
+          "transport_handle_persisted": false,
+          "authorization_preflight": "not_preflighted",
+          "observed_at": "2026-08-27T00:00:13+00:00",
+          "invocation_id_at_dispatch": "01010101010101010101010101010101",
+          "active_state_at_dispatch": "active"
+        },
+        "agent_instance_id": "agent_fixture",
+        "handler_reply_validated": true
+      }
+    },
+    {
+      "sequence": 9,
+      "event": "verification_started",
+      "state_from": "applying",
+      "state_to": "verifying",
+      "occurred_at": "2026-08-27T00:00:16Z",
+      "change_id": "chg_fixture_restart",
+      "detail": {
+        "expect": "active_with_new_invocation_id",
+        "field": null,
+        "kind": "action"
+      }
+    },
+    {
+      "sequence": 10,
+      "event": "verification_result",
+      "state_from": null,
+      "state_to": null,
+      "occurred_at": "2026-08-27T00:00:17Z",
+      "change_id": "chg_fixture_restart",
+      "detail": {
+        "outcome": "verified",
+        "reason": null,
+        "observation_id": "obs_fixture_after",
+        "observed": "active",
+        "expected": "active_with_new_invocation_id"
+      }
+    },
+    {
+      "sequence": 11,
+      "event": "run_finished",
+      "state_from": "verifying",
+      "state_to": "succeeded",
+      "occurred_at": "2026-08-27T00:00:20Z",
+      "change_id": "chg_fixture_restart",
+      "detail": {
+        "result": "succeeded",
+        "host_effect": "written",
+        "recovery_reason": null
+      }
+    }
+  ],
+  "note": "The plan below is what was published, not what would be decided now. Whether it still holds is in `preview.validity`, which is derived for this request from records LocalPlane already had. Nothing was written to the host, then or now.",
+  "preview": {
+    "preview_id": "prv_fixture_restart",
+    "preview_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "digest_version": 6,
+    "published_at": "2026-08-27T00:00:02Z",
+    "operation": {
+      "type": "systemd.service.restart",
+      "summary": "Ask the system manager to restart one active canonical service unit and verify both the final state and a changed execution InvocationID.",
+      "target_kind": "systemd.unit"
+    },
+    "what": {
+      "object_id": "obj_fixture_alpha",
+      "object_name": "alpha.service",
+      "kind": "action",
+      "field": null,
+      "value_type": null,
+      "current": null,
+      "desired": null,
+      "action": "restart",
+      "observed_state": "active",
+      "expected_state": "active_with_new_invocation_id",
+      "expected_after": "active_with_new_invocation_id"
+    },
+    "why": {
+      "intent_id": null,
+      "intent_version": null,
+      "reason": "operator_requested_action",
+      "drift_finding_id": null
+    },
+    "how": {
+      "availability": "available",
+      "eligibility": "eligible",
+      "blockers": [],
+      "provider": "systemd",
+      "required_capability": "systemd.service.lifecycle",
+      "capability_declared_by_agent": true,
+      "note": "One closed systemd D-Bus dispatch against the canonical Unit.Id bound here: Manager.GetUnit resolves it, the Unit object's own Start, Stop or Restart is called with a fixed mode, and the exact returned job is awaited. Callers supply neither a unit name nor any D-Bus field. Authorization is decided by systemd at dispatch and is never preflighted; a refusal is a truthful not_written."
+    },
+    "evidence": {
+      "intent": null,
+      "observation": {
+        "observation_id": "obs_fixture_before",
+        "sweep_id": "sweep_fixture_before",
+        "observed_at": "2026-08-27T00:00:00Z"
+      },
+      "ownership": {
+        "state": "attributed",
+        "reason": "systemd_is_authoritative_for_loaded_unit_runtime",
+        "claims": [
+          {
+            "relation": "configured_by",
+            "provider": "systemd",
+            "instance": "alpha.service",
+            "label": "alpha.service",
+            "confidence": "confirmed",
+            "external": true
+          }
+        ],
+        "evidence_gaps": [],
+        "provider_readings": {}
+      }
+    },
+    "risk": {
+      "tier": "medium",
+      "factors": [
+        {
+          "code": "operation_base_risk",
+          "floor": "medium",
+          "detail": "systemd.service.restart carries medium risk before any evidence about the target"
+        }
+      ]
+    },
+    "protection": {
+      "status": "clear",
+      "reasons": [],
+      "unresolved": [],
+      "management_path": "unknown",
+      "reason": "effect_closure_disjoint_from_management_path_units",
+      "missing_evidence": [],
+      "evidence_id": "obs_fixture_before",
+      "evidence_observed_at": "2026-08-27T00:00:01Z",
+      "assessed": [
+        {
+          "reason": "management_path",
+          "status": "clear",
+          "detail": "effect_closure_disjoint_from_management_path_units",
+          "evidence_id": "obs_fixture_before",
+          "observed_at": "2026-08-27T00:00:01Z",
+          "evidence": {
+            "target_unit": "alpha.service",
+            "action": "restart",
+            "effect_units": [
+              "alpha.service"
+            ],
+            "effect_edges": [
+              {
+                "source": "alpha.service",
+                "relation": "Requires",
+                "target": "beta.service"
+              }
+            ],
+            "effect_complete": true,
+            "context_gaps": [],
+            "management_units": [
+              "backend.service"
+            ],
+            "intersection": [],
+            "management_complete": true
+          },
+          "missing_evidence": []
+        },
+        {
+          "reason": "localplane_agent",
+          "status": "clear",
+          "detail": "effect_closure_disjoint_from_localplane_agent_unit",
+          "evidence_id": "obs_fixture_before",
+          "observed_at": "2026-08-27T00:00:01Z",
+          "evidence": {
+            "target_unit": "alpha.service",
+            "action": "restart",
+            "effect_units": [
+              "alpha.service"
+            ],
+            "effect_edges": [
+              {
+                "source": "alpha.service",
+                "relation": "Requires",
+                "target": "beta.service"
+              }
+            ],
+            "effect_complete": true,
+            "context_gaps": [],
+            "agent_unit": "localplane-agent.service",
+            "agent_complete": true
+          },
+          "missing_evidence": []
+        }
+      ]
+    },
+    "authorization": {
+      "state": "not_preflighted",
+      "exact": false,
+      "authority": "systemd",
+      "decision_point": "dispatch",
+      "action_id": "org.freedesktop.systemd1.manage-units",
+      "canonical_target": "alpha.service",
+      "verb": "restart",
+      "reason": "unprivileged_caller_cannot_supply_trusted_polkit_unit_verb_details"
+    },
+    "systemd_lifecycle_context": {
+      "status": "complete",
+      "target_unit": "alpha.service",
+      "action": "restart",
+      "effect_units": [
+        "alpha.service"
+      ],
+      "effect_edges": [
+        {
+          "source": "alpha.service",
+          "relation": "Requires",
+          "target": "beta.service"
+        }
+      ],
+      "effect_complete": true,
+      "active_activation_sources": [],
+      "active_upholding_sources": [],
+      "management_units": [
+        "backend.service"
+      ],
+      "management_complete": true,
+      "connection_unit": "backend.service",
+      "connection_unit_type": "service",
+      "agent_unit": "localplane-agent.service",
+      "agent_complete": true,
+      "agent_unit_type": "service",
+      "gaps": [],
+      "restart_baseline_invocation_id": "01010101010101010101010101010101",
+      "runtime_owner": null
+    },
+    "self_impact": {
+      "subject": "localplane_backend_runtime",
+      "status": "not_detected",
+      "outage": "none",
+      "override_eligible": false,
+      "detail": "effect_closure_disjoint_from_backend_service_unit",
+      "owner_unit_id": "backend.service",
+      "envelope": null,
+      "reasons": [
+        "self_impact_status_not_proven:not_detected",
+        "runtime_owner_outside_supported_self_impact_envelope",
+        "protection_status_not_protected:clear"
+      ],
+      "required": false,
+      "granted": false,
+      "consumed": false
+    },
+    "confirmation": {
+      "required": true,
+      "method": "typed",
+      "source": "policy",
+      "reasons": [
+        "medium risk — policy requires confirmation from medium"
+      ],
+      "policy": "required for medium and high risk, for anything that can remove the management path, and for anything that cannot be undone",
+      "token_issued": false,
+      "satisfied": true,
+      "satisfiable": true,
+      "unsatisfiable_reason": null
+    },
+    "verification": {
+      "executed": false,
+      "capability": "systemd.units.observe",
+      "provider": "systemd",
+      "field": null,
+      "expect": "active_with_new_invocation_id",
+      "condition": "fresh targeted systemd observation must prove a supported active service shape and a non-null InvocationID different from the dispatch baseline"
+    },
+    "guard": {
+      "availability": "unavailable",
+      "reason": "operation_has_no_safe_automatic_inverse",
+      "window_s": 0,
+      "prerequisites": [],
+      "unmet": [],
+      "armed": false,
+      "guarantee": "no connection guard is offered for systemd lifecycle actions"
+    },
+    "recovery": {
+      "mode": "none",
+      "rollback_possible": false,
+      "restores_field": null,
+      "restores_value": null,
+      "armed": false,
+      "guarantee": "none",
+      "reason": "start, stop and restart have no trustworthy unattended inverse; Connection Guard and automatic rollback do not apply"
+    },
+    "validity": {
+      "state": "current",
+      "reasons": [],
+      "as_of": "2026-08-27T00:00:21Z"
+    }
+  }
+}
